@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../haptics.dart';
+import '../models.dart';
 import '../theme.dart';
 
 /// Warning banner used to surface stale-cache or home-storage notices.
@@ -223,6 +225,170 @@ class ClosestStopBadge extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Section header displaying a collection title and optional trailing action.
+class CollectionSectionHeader extends StatelessWidget {
+  const CollectionSectionHeader({
+    super.key,
+    required this.title,
+    this.trailing,
+  });
+
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = BusTrackerTheme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: tokens.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (trailing case final Widget trailingWidget) trailingWidget,
+      ],
+    );
+  }
+}
+
+/// Rounded card presenting a [BusRoute] with an optional trailing action.
+class RouteInfoCard extends StatelessWidget {
+  const RouteInfoCard({
+    super.key,
+    required this.route,
+    this.onTap,
+    this.trailing,
+  });
+
+  final BusRoute route;
+  final VoidCallback? onTap;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = BusTrackerTheme.of(context);
+    return Card(
+      color: tokens.cardSurface,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: tokens.cardBorder),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  RouteBadge(number: route.number),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '往 ${route.destination}',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: tokens.textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (trailing case final Widget trailingWidget) trailingWidget,
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${route.origin} → ${route.destination}',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  MetaChip(label: route.direction.label),
+                  MetaChip(label: route.serviceLabel),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Swipe-to-remove wrapper shared by collection items.
+class DismissibleCollectionItem extends StatelessWidget {
+  const DismissibleCollectionItem({
+    super.key,
+    required this.dismissKey,
+    required this.onDismissed,
+    required this.child,
+  });
+
+  final Key dismissKey;
+  final VoidCallback onDismissed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = BusTrackerTheme.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Dismissible(
+        key: dismissKey,
+        direction: DismissDirection.endToStart,
+        background: const SizedBox.shrink(),
+        secondaryBackground: Container(
+          decoration: BoxDecoration(
+            color: tokens.freshnessStale,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.delete_outline, color: tokens.onOperatorAccent),
+              const SizedBox(width: 6),
+              Text(
+                '移除',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: tokens.onOperatorAccent,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        onUpdate: (details) {
+          if (details.reached != details.previousReached) {
+            AppHaptics.swipeThreshold();
+          }
+        },
+        onDismissed: (_) => onDismissed(),
+        child: child,
       ),
     );
   }

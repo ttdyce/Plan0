@@ -2,6 +2,8 @@ import ActivityKit
 import BackgroundTasks
 import Flutter
 import Foundation
+import Network
+import UIKit
 
 final class LiveActivityHandler {
   static let backgroundRefreshTaskIdentifier = "com.ttdyce.plan0.liveActivityRefresh"
@@ -13,7 +15,7 @@ final class LiveActivityHandler {
   private static var isDartReady = false
 
   private let channel: FlutterMethodChannel
-  private var managerBox: AnyObject?
+  private var observerToken: UUID?
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: Self.channelName, binaryMessenger: messenger)
@@ -24,7 +26,8 @@ final class LiveActivityHandler {
     Self.deepLinkLock.unlock()
 
     if #available(iOS 16.2, *) {
-      let manager = LiveActivityManager { [weak channel] activeStopKeys in
+      LiveActivityCoordinator.shared.start()
+      observerToken = LiveActivityCoordinator.shared.addStateObserver { [weak channel] activeStopKeys in
         DispatchQueue.main.async {
           channel?.invokeMethod(
             "onStateChanged",
@@ -32,8 +35,6 @@ final class LiveActivityHandler {
           )
         }
       }
-      managerBox = manager
-      manager.startObservingExistingActivities()
     }
 
     channel.setMethodCallHandler { [weak self] call, result in
@@ -53,16 +54,20 @@ final class LiveActivityHandler {
     }
     Self.deepLinkLock.unlock()
 
-    if #available(iOS 16.2, *), let manager = managerBox as? LiveActivityManager {
-      manager.stopObserving()
+    if #available(iOS 16.2, *), let token = observerToken {
+      LiveActivityCoordinator.shared.removeStateObserver(token)
+    }
+  }
+
+  static func startCoordinator() {
+    if #available(iOS 16.2, *) {
+      LiveActivityCoordinator.shared.start()
     }
   }
 
   @discardableResult
   static func handleIncomingURL(_ url: URL) -> Bool {
-    guard #available(iOS 16.2, *),
-      let payload = TrackedStopEta.parseDeepLinkPayload(from: url)
-    else {
+    guard let payload = TrackedStopEta.parseDeepLinkPayload(from: url) else {
       return false
     }
 
@@ -99,16 +104,14 @@ final class LiveActivityHandler {
 
   static func scheduleBackgroundRefreshIfNeeded() {
     guard #available(iOS 16.2, *) else { return }
-    let active = Activity<BusEtaActivityAttributes>.activities.filter {
-      $0.activityState == .active || $0.activityState == .stale
-    }
+    let active = LiveActivityCoordinator.shared.liveActivities()
     guard !active.isEmpty else {
       cancelBackgroundRefresh()
       return
     }
 
     let request = BGAppRefreshTaskRequest(identifier: backgroundRefreshTaskIdentifier)
-    request.earliestBeginDate = Date(timeIntervalSinceNow: 30)
+    request.earliestBeginDate = Date(timeIntervalSinceNow: 60)
     do {
       try BGTaskScheduler.shared.submit(request)
     } catch {
@@ -126,10 +129,12 @@ final class LiveActivityHandler {
 
   static func refreshActiveSessionsOnForeground() {
     guard #available(iOS 16.2, *) else { return }
-    deepLinkLock.lock()
-    let manager = activeHandler?.managerBox as? LiveActivityManager
-    deepLinkLock.unlock()
-    manager?.refreshBackendRegistrationsForForeground()
+    LiveActivityCoordinator.shared.refreshBackendRegistrationsForForeground()
+  }
+
+  static func prepareForBackground() {
+    guard #available(iOS 16.2, *) else { return }
+    LiveActivityCoordinator.shared.prepareForBackground()
   }
 
   @available(iOS 16.2, *)
@@ -146,54 +151,10 @@ final class LiveActivityHandler {
       }
     }
 
-    let active = Activity<BusEtaActivityAttributes>.activities.filter {
-      $0.activityState == .active || $0.activityState == .stale
-    }
-    guard let primary = active.first else {
-      cancelBackgroundRefresh()
-      completeOnce(true)
-      return
-    }
-
-    let stops = Array(primary.content.state.stops.prefix(4))
-    guard !stops.isEmpty else {
-      cancelBackgroundRefresh()
-      completeOnce(true)
-      return
-    }
-
-    scheduleBackgroundRefreshIfNeeded()
-
     let workTask = Task {
-      let now = Date()
-      let refreshResult = await LiveActivityKmbFetcher.refreshDueStops(stops, now: now)
-      guard !Task.isCancelled else { return }
-
-      if refreshResult.didAttemptFetch {
-        let updatedStops = refreshResult.stops
-        let latestUpdatedAt = updatedStops.compactMap(\.updatedAt).max() ?? Date()
-        let newState = BusEtaActivityAttributes.ContentState(
-          stops: updatedStops,
-          updatedAt: latestUpdatedAt
-        )
-        let content = ActivityContent(
-          state: newState,
-          staleDate: newState.nextStaleDate(referenceNow: Date())
-        )
-        await primary.update(content)
-        for extra in active.dropFirst() {
-          await extra.end(nil, dismissalPolicy: .immediate)
-        }
-      }
-
+      let success = await LiveActivityCoordinator.shared.performBackgroundRefresh()
       if !Task.isCancelled {
-        let stillActive = Activity<BusEtaActivityAttributes>.activities.contains {
-          $0.activityState == .active || $0.activityState == .stale
-        }
-        if !stillActive {
-          cancelBackgroundRefresh()
-        }
-        completeOnce(true)
+        completeOnce(success)
       }
     }
 
@@ -206,8 +167,8 @@ final class LiveActivityHandler {
   private func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "getStatus":
-      if #available(iOS 16.2, *), let manager = managerBox as? LiveActivityManager {
-        result(manager.getStatus())
+      if #available(iOS 16.2, *) {
+        result(LiveActivityCoordinator.shared.getStatus())
       } else {
         result([
           "supported": false,
@@ -218,7 +179,7 @@ final class LiveActivityHandler {
       }
 
     case "syncStops":
-      guard #available(iOS 16.2, *), let manager = managerBox as? LiveActivityManager else {
+      guard #available(iOS 16.2, *) else {
         result([
           "ok": false,
           "errorCode": "unsupported",
@@ -242,18 +203,18 @@ final class LiveActivityHandler {
         }
       }
 
-      manager.syncStops(parsedStops, updatedAt: updatedAt) { response in
+      LiveActivityCoordinator.shared.syncStops(parsedStops, updatedAt: updatedAt) { response in
         DispatchQueue.main.async {
           result(response)
         }
       }
 
     case "endAll":
-      guard #available(iOS 16.2, *), let manager = managerBox as? LiveActivityManager else {
+      guard #available(iOS 16.2, *) else {
         result(nil)
         return
       }
-      manager.endAll {
+      LiveActivityCoordinator.shared.endAll {
         DispatchQueue.main.async {
           result(nil)
         }
@@ -275,10 +236,17 @@ final class LiveActivityHandler {
 
 @available(iOS 16.2, *)
 private final class LiveActivityPushBackendClient {
+  static let shared: LiveActivityPushBackendClient? = LiveActivityPushBackendClient.fromBundle()
+
+  private static let ttlCandidates = [120, 60, 20]
+  private static let retryDelaysNs: [UInt64] = [1_500_000_000, 3_500_000_000]
+
   private let apiHost: String
   private let apiKey: String
   private let apnsEnvironment: String
   private let session: URLSession
+  private let ttlLock = NSLock()
+  private var effectiveTtlMinutes: Int = 120
 
   private init(apiHost: String, apiKey: String) {
     self.apiHost = apiHost
@@ -288,8 +256,9 @@ private final class LiveActivityPushBackendClient {
     let config = URLSessionConfiguration.ephemeral
     config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
     config.urlCache = nil
-    config.timeoutIntervalForRequest = 12
-    config.timeoutIntervalForResource = 15
+    config.waitsForConnectivity = true
+    config.timeoutIntervalForRequest = 15
+    config.timeoutIntervalForResource = 25
     self.session = URLSession(configuration: config)
     NSLog(
       "Plan 0: Live Activity push backend configured (host=%@, apnsEnvironment=%@)",
@@ -349,7 +318,7 @@ private final class LiveActivityPushBackendClient {
     }
   }
 
-  static func fromBundle() -> LiveActivityPushBackendClient? {
+  private static func fromBundle() -> LiveActivityPushBackendClient? {
     func cleanValue(forKey key: String) -> String? {
       guard let raw = Bundle.main.object(forInfoDictionaryKey: key) as? String else {
         return nil
@@ -373,11 +342,26 @@ private final class LiveActivityPushBackendClient {
     return LiveActivityPushBackendClient(apiHost: host, apiKey: key)
   }
 
+  private func currentTtlMinutes() -> Int {
+    ttlLock.lock()
+    defer { ttlLock.unlock() }
+    return effectiveTtlMinutes
+  }
+
+  private func stepDownTtlIfPossible(from rejectedTtl: Int) -> Int? {
+    ttlLock.lock()
+    defer { ttlLock.unlock() }
+    guard let nextLower = Self.ttlCandidates.first(where: { $0 < rejectedTtl }) else {
+      return nil
+    }
+    effectiveTtlMinutes = min(effectiveTtlMinutes, nextLower)
+    return effectiveTtlMinutes
+  }
+
   func upsertSession(
     sessionId: String,
     pushToken: String,
-    stops: [TrackedStopEta],
-    ttlMinutes: Int = 20
+    stops: [TrackedStopEta]
   ) async -> Bool {
     guard let url = endpointURL(sessionId: sessionId) else {
       NSLog("Plan 0: Invalid Live Activity backend URL for session %@", sessionId)
@@ -400,54 +384,107 @@ private final class LiveActivityPushBackendClient {
     }
     guard !stopPayloads.isEmpty else { return false }
 
-    let bodyObject: [String: Any] = [
-      "pushToken": pushToken.lowercased(),
-      "apnsEnvironment": apnsEnvironment,
-      "stops": stopPayloads,
-      "ttlMinutes": ttlMinutes,
-    ]
+    var attemptTtl = currentTtlMinutes()
+    var transientAttempts = 0
 
-    let bodyData: Data
-    do {
-      bodyData = try JSONSerialization.data(withJSONObject: bodyObject, options: [])
-    } catch {
-      NSLog("Plan 0: Failed to encode Live Activity registration payload: %@", error.localizedDescription)
-      return false
-    }
+    while !Task.isCancelled {
+      let bodyObject: [String: Any] = [
+        "pushToken": pushToken.lowercased(),
+        "apnsEnvironment": apnsEnvironment,
+        "stops": stopPayloads,
+        "ttlMinutes": attemptTtl,
+      ]
 
-    var request = URLRequest(url: url)
-    request.httpMethod = "PUT"
-    request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = bodyData
-
-    do {
-      let (data, response) = try await session.data(for: request)
-      guard let httpResponse = response as? HTTPURLResponse else {
-        NSLog("Plan 0: Live Activity PUT returned non-HTTP response")
+      let bodyData: Data
+      do {
+        bodyData = try JSONSerialization.data(withJSONObject: bodyObject, options: [])
+      } catch {
+        NSLog("Plan 0: Failed to encode Live Activity registration payload: %@", error.localizedDescription)
         return false
       }
-      if (200...299).contains(httpResponse.statusCode) {
+
+      var request = URLRequest(url: url)
+      request.httpMethod = "PUT"
+      request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.httpBody = bodyData
+
+      do {
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+          NSLog("Plan 0: Live Activity PUT returned non-HTTP response")
+          return false
+        }
+
+        let statusCode = httpResponse.statusCode
+        if (200...299).contains(statusCode) {
+          NSLog(
+            "Plan 0: Live Activity PUT succeeded (HTTP %d, session=%@, apns=%@, ttl=%d, stops=%d)",
+            statusCode,
+            sessionId,
+            apnsEnvironment,
+            attemptTtl,
+            stopPayloads.count
+          )
+          return true
+        }
+
+        let message = String(data: data, encoding: .utf8) ?? ""
+        if (statusCode == 400 || statusCode == 422),
+          let fallbackTtl = stepDownTtlIfPossible(from: attemptTtl)
+        {
+          NSLog(
+            "Plan 0: Live Activity PUT rejected ttl=%d (HTTP %d: %@); stepping down to ttl=%d",
+            attemptTtl,
+            statusCode,
+            message,
+            fallbackTtl
+          )
+          attemptTtl = fallbackTtl
+          continue
+        }
+
+        let isTransient = statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode)
+        if isTransient && transientAttempts < Self.retryDelaysNs.count {
+          let delay = Self.retryDelaysNs[transientAttempts]
+          transientAttempts += 1
+          NSLog(
+            "Plan 0: Live Activity PUT transient failure (HTTP %d: %@); retrying in %.1fs",
+            statusCode,
+            message,
+            Double(delay) / 1_000_000_000.0
+          )
+          try? await Task.sleep(nanoseconds: delay)
+          continue
+        }
+
         NSLog(
-          "Plan 0: Live Activity PUT succeeded (HTTP %d, session=%@, apns=%@, stops=%d)",
-          httpResponse.statusCode,
-          sessionId,
-          apnsEnvironment,
-          stopPayloads.count
+          "Plan 0: Live Activity PUT failed (HTTP %d): %@",
+          statusCode,
+          message
         )
-        return true
+        return false
+      } catch is CancellationError {
+        return false
+      } catch {
+        if Task.isCancelled { return false }
+        if transientAttempts < Self.retryDelaysNs.count {
+          let delay = Self.retryDelaysNs[transientAttempts]
+          transientAttempts += 1
+          NSLog(
+            "Plan 0: Live Activity PUT network error (%@); retrying in %.1fs",
+            error.localizedDescription,
+            Double(delay) / 1_000_000_000.0
+          )
+          try? await Task.sleep(nanoseconds: delay)
+          continue
+        }
+        NSLog("Plan 0: Live Activity PUT network error: %@", error.localizedDescription)
+        return false
       }
-      let message = String(data: data, encoding: .utf8) ?? ""
-      NSLog(
-        "Plan 0: Live Activity PUT failed (HTTP %d): %@",
-        httpResponse.statusCode,
-        message
-      )
-      return false
-    } catch {
-      NSLog("Plan 0: Live Activity PUT network error: %@", error.localizedDescription)
-      return false
     }
+
+    return false
   }
 
   func deleteSession(sessionId: String) async {
@@ -483,7 +520,21 @@ private final class LiveActivityPushBackendClient {
 }
 
 @available(iOS 16.2, *)
-private final class LiveActivityManager {
+final class LiveActivityCoordinator {
+  static let shared = LiveActivityCoordinator()
+
+  struct WatchToggleResult {
+    let ok: Bool
+    let action: String
+    let errorCode: String?
+    let stops: [TrackedStopEta]
+  }
+
+  private struct PendingWatchStart {
+    let stop: TrackedStopEta
+    let requestedAt: Date
+  }
+
   private struct StopMetaFingerprint: Equatable {
     let key: String
     let routeNumber: String
@@ -516,40 +567,81 @@ private final class LiveActivityManager {
     let registeredAt: Date
   }
 
+  private struct RegistrationDemand {
+    var stops: [TrackedStopEta]
+    var force: Bool
+    var generation: Int
+  }
+
   private static let sessionIdDefaultsPrefix = "plan0.liveActivity.sessionId."
+  private static let lastRegisteredAtDefaultsPrefix = "plan0.liveActivity.lastRegisteredAt."
   private static let registrationRefreshAgeSeconds: TimeInterval = 5 * 60
   private static let foregroundRefreshMinAgeSeconds: TimeInterval = 30
+  private static let backgroundPrepareDedupeSeconds: TimeInterval = 1.0
+  private static let pendingWatchStartTtlSeconds: TimeInterval = 120
 
-  private let onStateChanged: ([String]) -> Void
-  private let backendClient = LiveActivityPushBackendClient.fromBundle()
-
+  private let backendClient = LiveActivityPushBackendClient.shared
   private let lock = NSLock()
+  private let pathMonitorQueue = DispatchQueue(label: "com.ttdyce.plan0.liveActivity.pathMonitor")
+
+  private var started = false
+  private var stateObservers: [UUID: ([String]) -> Void] = [:]
   private var activityTasks: [String: [Task<Void, Never>]] = [:]
   private var pushTokensByActivityId: [String: String] = [:]
   private var lastRegisteredSnapshots: [String: RegisteredSnapshot] = [:]
-  private var inFlightRegistrations: [String: (pushToken: String, stopsMeta: [StopMetaFingerprint])] = [:]
+  private var registrationDemands: [String: RegistrationDemand] = [:]
+  private var registrationTasks: [String: Task<Void, Never>] = [:]
+  private var failedActivityIds: Set<String> = []
+  private var registrationGeneration = 0
   private var activityUpdatesTask: Task<Void, Never>?
   private var pendingSyncTask: Task<Void, Never>?
   private var lastKnownActiveKeys: [String]?
+  private var lastBackgroundPrepareAt: Date?
+  private var pendingWatchStart: PendingWatchStart?
+  private var pathMonitor: NWPathMonitor?
 
-  init(onStateChanged: @escaping ([String]) -> Void) {
-    self.onStateChanged = onStateChanged
+  private init() {}
+
+  func addStateObserver(_ observer: @escaping ([String]) -> Void) -> UUID {
+    let token = UUID()
+    withLock {
+      stateObservers[token] = observer
+    }
+    return token
   }
 
-  func startObservingExistingActivities() {
-    for activity in liveActivities() {
-      observeActivity(activity)
+  func removeStateObserver(_ token: UUID) {
+    withLock {
+      stateObservers.removeValue(forKey: token)
     }
-    let initialKeys = currentActiveStopKeys()
+  }
+
+  func start() {
+    let shouldStart = withLock { () -> Bool in
+      if started { return false }
+      started = true
+      return true
+    }
+    guard shouldStart else { return }
+
+    let active = liveActivities()
+    for activity in active {
+      observeActivity(activity)
+      recordLatestPushToken(from: activity)
+    }
+    let initialStops = active.first?.content.state.stops ?? []
+    let initialKeys = initialStops.map(\.key)
     withLock {
       lastKnownActiveKeys = initialKeys
     }
+    WatchSessionManager.shared.updateLiveActivityStops(initialStops)
 
     let streamTask = Task { [weak self] in
       for await activity in Activity<BusEtaActivityAttributes>.activityUpdates {
         guard let self, !Task.isCancelled else { break }
         self.observeActivity(activity)
-        self.notifyIfActiveKeysChanged()
+        self.recordLatestPushToken(from: activity)
+        self.notifyIfStateChanged()
       }
     }
     withLock {
@@ -558,25 +650,22 @@ private final class LiveActivityManager {
     }
   }
 
-  func stopObserving() {
-    let tasksToCancel: [Task<Void, Never>] = withLock {
-      let allActivityTasks = activityTasks.values.flatMap { $0 }
-      activityTasks.removeAll()
-      let streamTask = activityUpdatesTask
-      activityUpdatesTask = nil
-      let syncTask = pendingSyncTask
-      pendingSyncTask = nil
-      return allActivityTasks + [streamTask, syncTask].compactMap { $0 }
-    }
-    for task in tasksToCancel {
-      task.cancel()
+  func liveActivities() -> [Activity<BusEtaActivityAttributes>] {
+    Activity<BusEtaActivityAttributes>.activities.filter {
+      $0.activityState == .active || $0.activityState == .stale
     }
   }
 
+  func currentLiveActivityStops() -> [TrackedStopEta] {
+    Array((liveActivities().first?.content.state.stops ?? []).prefix(4))
+  }
+
   func getStatus() -> [String: Any] {
+    start()
     let active = liveActivities()
     for activity in active {
       observeActivity(activity)
+      recordLatestPushToken(from: activity)
     }
     let stops = active.first?.content.state.stops ?? []
     let activeKeys = stops.map(\.key)
@@ -597,12 +686,13 @@ private final class LiveActivityManager {
     updatedAt: Date,
     completion: @escaping ([String: Any]) -> Void
   ) {
+    start()
     enqueueSerialized { [weak self] in
       guard let self else {
         completion([
           "ok": false,
           "errorCode": "failed",
-          "errorMessage": "Handler deallocated",
+          "errorMessage": "Coordinator unavailable",
         ])
         return
       }
@@ -612,6 +702,7 @@ private final class LiveActivityManager {
   }
 
   func endAll(completion: @escaping () -> Void) {
+    start()
     enqueueSerialized { [weak self] in
       guard let self else {
         completion()
@@ -619,6 +710,426 @@ private final class LiveActivityManager {
       }
       await self.performEndAll()
       completion()
+    }
+  }
+
+  func refreshBackendRegistrationsForForeground() {
+    start()
+    let active = liveActivities()
+    for activity in active {
+      observeActivity(activity)
+      recordLatestPushToken(from: activity)
+      let stops = Array(activity.content.state.stops.prefix(4))
+      guard !stops.isEmpty else { continue }
+      scheduleRegistration(
+        activityId: activity.id,
+        stops: stops,
+        minRefreshAge: Self.foregroundRefreshMinAgeSeconds,
+        force: false
+      )
+    }
+    WatchSessionManager.shared.updateLiveActivityStops(active.first?.content.state.stops ?? [])
+
+    let pendingToStart: TrackedStopEta? = withLock {
+      guard let pending = pendingWatchStart else { return nil }
+      pendingWatchStart = nil
+      guard Date().timeIntervalSince(pending.requestedAt) <= Self.pendingWatchStartTtlSeconds else {
+        return nil
+      }
+      return pending.stop
+    }
+    if let pendingStop = pendingToStart {
+      enqueueSerialized { [weak self] in
+        guard let self else { return }
+        let currentStops = self.currentLiveActivityStops()
+        guard !currentStops.contains(where: { $0.key == pendingStop.key }), currentStops.count < 4 else {
+          return
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let readyStop: TrackedStopEta
+        if pendingStop.updatedAt == nil || pendingStop.needsRefresh(now: Date(), minAgeSeconds: 20) {
+          let refreshed = await LiveActivityKmbFetcher.refreshAllStops([pendingStop])
+          readyStop = refreshed.first ?? pendingStop
+        } else {
+          readyStop = pendingStop
+        }
+        let nextStops = Array((currentStops + [readyStop]).prefix(4))
+        let updatedAt = nextStops.compactMap(\.updatedAt).max() ?? Date()
+        let response = await self.performSyncStops(nextStops, updatedAt: updatedAt)
+        if (response["ok"] as? Bool) == true {
+          let finalStops = self.currentLiveActivityStops()
+          if let primary = self.liveActivities().first {
+            if self.latestPushToken(for: primary) == nil {
+              if let waitedToken = await self.waitForPushToken(of: primary, timeoutSeconds: 5) {
+                self.storePushToken(waitedToken, for: primary.id)
+              }
+            }
+            await self.registerWithBackendAndWait(activityId: primary.id, stops: finalStops, force: true)
+          }
+          self.broadcastStateObservers(activeKeys: finalStops.map(\.key))
+        }
+      }
+    }
+  }
+
+  func renewRegistrationIfOverdue() {
+    start()
+    for activity in liveActivities() {
+      observeActivity(activity)
+      recordLatestPushToken(from: activity)
+      let stops = Array(activity.content.state.stops.prefix(4))
+      guard !stops.isEmpty else { continue }
+      let lastReg = lastRegisteredAt(for: activity.id)
+      let overdue = lastReg == nil || Date().timeIntervalSince(lastReg!) >= Self.registrationRefreshAgeSeconds
+      if overdue {
+        scheduleRegistration(activityId: activity.id, stops: stops, force: true)
+      }
+    }
+  }
+
+  func prepareForBackground() {
+    start()
+    LiveActivityHandler.scheduleBackgroundRefreshIfNeeded()
+
+    let active = liveActivities()
+    guard !active.isEmpty else { return }
+
+    let shouldRun = withLock { () -> Bool in
+      let now = Date()
+      if let last = lastBackgroundPrepareAt,
+        now.timeIntervalSince(last) < Self.backgroundPrepareDedupeSeconds
+      {
+        return false
+      }
+      lastBackgroundPrepareAt = now
+      return true
+    }
+    guard shouldRun else { return }
+
+    let taskLock = NSLock()
+    var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    let endBgTaskOnce: () -> Void = {
+      taskLock.lock()
+      let id = bgTaskId
+      bgTaskId = .invalid
+      taskLock.unlock()
+      if id != .invalid {
+        UIApplication.shared.endBackgroundTask(id)
+      }
+    }
+
+    let createdId = UIApplication.shared.beginBackgroundTask(withName: "Plan0LiveActivityBackgroundSync") {
+      endBgTaskOnce()
+    }
+    taskLock.lock()
+    bgTaskId = createdId
+    taskLock.unlock()
+
+    Task { [weak self] in
+      defer { endBgTaskOnce() }
+      guard let self else { return }
+      let currentActive = self.liveActivities()
+      guard let primary = currentActive.first else {
+        LiveActivityHandler.cancelBackgroundRefresh()
+        return
+      }
+
+      self.observeActivity(primary)
+      self.recordLatestPushToken(from: primary)
+
+      var latestStops = Array(primary.content.state.stops.prefix(4))
+      let now = Date()
+      let needsFetch = latestStops.contains { stop in
+        stop.loading || stop.updatedAt == nil || stop.needsRefresh(now: now, minAgeSeconds: 20)
+      }
+      if needsFetch && !latestStops.isEmpty {
+        let refreshResult = await LiveActivityKmbFetcher.refreshDueStops(
+          latestStops,
+          now: now,
+          minAgeSeconds: 20,
+          maxStops: 4
+        )
+        if refreshResult.didAttemptFetch {
+          latestStops = refreshResult.stops
+          let latestUpdatedAt = latestStops.compactMap(\.updatedAt).max() ?? Date()
+          let newState = BusEtaActivityAttributes.ContentState(
+            stops: latestStops,
+            updatedAt: latestUpdatedAt
+          )
+          let content = ActivityContent(
+            state: newState,
+            staleDate: newState.nextStaleDate(referenceNow: Date())
+          )
+          await primary.update(content)
+        }
+      }
+
+      if self.latestPushToken(for: primary) == nil {
+        if let waitedToken = await self.waitForPushToken(of: primary, timeoutSeconds: 8) {
+          self.storePushToken(waitedToken, for: primary.id)
+        }
+      }
+
+      if !latestStops.isEmpty {
+        await self.registerWithBackendAndWait(activityId: primary.id, stops: latestStops, force: true)
+      }
+      WatchSessionManager.shared.updateLiveActivityStops(latestStops)
+    }
+  }
+
+  func performBackgroundRefresh() async -> Bool {
+    start()
+    let active = liveActivities()
+    guard let primary = active.first else {
+      LiveActivityHandler.cancelBackgroundRefresh()
+      WatchSessionManager.shared.updateLiveActivityStops([])
+      return true
+    }
+
+    observeActivity(primary)
+    recordLatestPushToken(from: primary)
+
+    var stops = Array(primary.content.state.stops.prefix(4))
+    guard !stops.isEmpty else {
+      LiveActivityHandler.cancelBackgroundRefresh()
+      WatchSessionManager.shared.updateLiveActivityStops([])
+      return true
+    }
+
+    LiveActivityHandler.scheduleBackgroundRefreshIfNeeded()
+
+    let refreshResult = await LiveActivityKmbFetcher.refreshDueStops(
+      stops,
+      now: Date(),
+      minAgeSeconds: 10,
+      maxStops: 4
+    )
+    guard !Task.isCancelled else { return false }
+
+    if refreshResult.didAttemptFetch {
+      stops = refreshResult.stops
+      let latestUpdatedAt = stops.compactMap(\.updatedAt).max() ?? Date()
+      let newState = BusEtaActivityAttributes.ContentState(
+        stops: stops,
+        updatedAt: latestUpdatedAt
+      )
+      let content = ActivityContent(
+        state: newState,
+        staleDate: newState.nextStaleDate(referenceNow: Date())
+      )
+      await primary.update(content)
+      for extra in active.dropFirst() {
+        await extra.end(nil, dismissalPolicy: .immediate)
+      }
+    }
+
+    if !Task.isCancelled {
+      if latestPushToken(for: primary) == nil {
+        if let waitedToken = await waitForPushToken(of: primary, timeoutSeconds: 5) {
+          storePushToken(waitedToken, for: primary.id)
+        }
+      }
+      await registerWithBackendAndWait(activityId: primary.id, stops: stops, force: true)
+      WatchSessionManager.shared.updateLiveActivityStops(stops)
+
+      let stillActive = !liveActivities().isEmpty
+      if !stillActive {
+        LiveActivityHandler.cancelBackgroundRefresh()
+      }
+    }
+    return !Task.isCancelled
+  }
+
+  /// Refreshes the active Live Activity on behalf of the Apple Watch app, optionally
+  /// merging freshly fetched stops sent by the Watch (< 10s old) to avoid duplicate requests.
+  func refreshLiveActivityFromWatch(watchFetchedStops: [TrackedStopEta]? = nil) async -> [TrackedStopEta] {
+    start()
+    let active = liveActivities()
+    guard let primary = active.first else {
+      WatchSessionManager.shared.updateLiveActivityStops([])
+      return []
+    }
+
+    observeActivity(primary)
+    recordLatestPushToken(from: primary)
+
+    let currentStops = Array(primary.content.state.stops.prefix(4))
+    guard !currentStops.isEmpty else {
+      WatchSessionManager.shared.updateLiveActivityStops([])
+      return []
+    }
+
+    let now = Date()
+    let freshWatchMap: [String: TrackedStopEta] = Dictionary(
+      uniqueKeysWithValues: (watchFetchedStops ?? []).compactMap { stop in
+        guard !stop.hasError, !stop.loading, let updatedAt = stop.updatedAt,
+          now.timeIntervalSince(updatedAt) < 10
+        else {
+          return nil
+        }
+        return (stop.key, stop)
+      }
+    )
+
+    var stopsToFetch: [TrackedStopEta] = []
+    for stop in currentStops {
+      if freshWatchMap[stop.key] == nil {
+        stopsToFetch.append(stop)
+      }
+    }
+
+    let fetchedMap: [String: TrackedStopEta]
+    if stopsToFetch.isEmpty {
+      fetchedMap = [:]
+    } else {
+      let fetched = await LiveActivityKmbFetcher.refreshAllStops(stopsToFetch)
+      fetchedMap = Dictionary(uniqueKeysWithValues: fetched.map { ($0.key, $0) })
+    }
+
+    let updatedStops = currentStops.map { existing in
+      freshWatchMap[existing.key] ?? fetchedMap[existing.key] ?? existing
+    }
+    let latestUpdatedAt = updatedStops.compactMap(\.updatedAt).max() ?? Date()
+    let newState = BusEtaActivityAttributes.ContentState(
+      stops: updatedStops,
+      updatedAt: latestUpdatedAt
+    )
+    let content = ActivityContent(
+      state: newState,
+      staleDate: newState.nextStaleDate(referenceNow: Date())
+    )
+    await primary.update(content)
+    await registerWithBackendAndWait(activityId: primary.id, stops: updatedStops, force: true)
+    WatchSessionManager.shared.updateLiveActivityStops(updatedStops)
+    return updatedStops
+  }
+
+  /// Adds or removes a stop from the active Live Activity on behalf of the Apple Watch app.
+  func toggleStopFromWatch(_ stop: TrackedStopEta) async -> WatchToggleResult {
+    start()
+    return await withCheckedContinuation { continuation in
+      enqueueSerialized { [weak self] in
+        guard let self else {
+          continuation.resume(
+            returning: WatchToggleResult(
+              ok: false,
+              action: "toggle",
+              errorCode: "failed",
+              stops: []
+            )
+          )
+          return
+        }
+
+        let currentStops = self.currentLiveActivityStops()
+        if currentStops.contains(where: { $0.key == stop.key }) {
+          let nextStops = currentStops.filter { $0.key != stop.key }
+          let updatedAt = nextStops.compactMap(\.updatedAt).max() ?? Date()
+          let response = await self.performSyncStops(nextStops, updatedAt: updatedAt)
+          let ok = (response["ok"] as? Bool) == true
+          let finalStops = self.currentLiveActivityStops()
+          if ok {
+            if let primary = self.liveActivities().first {
+              await self.registerWithBackendAndWait(
+                activityId: primary.id,
+                stops: finalStops,
+                force: true
+              )
+            }
+            self.broadcastStateObservers(activeKeys: finalStops.map(\.key))
+          }
+          continuation.resume(
+            returning: WatchToggleResult(
+              ok: ok,
+              action: "removed",
+              errorCode: ok ? nil : (response["errorCode"] as? String ?? "failed"),
+              stops: finalStops
+            )
+          )
+          return
+        }
+
+        if currentStops.count >= 4 {
+          continuation.resume(
+            returning: WatchToggleResult(
+              ok: false,
+              action: "add",
+              errorCode: "limitReached",
+              stops: currentStops
+            )
+          )
+          return
+        }
+
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+          continuation.resume(
+            returning: WatchToggleResult(
+              ok: false,
+              action: "add",
+              errorCode: "disabled",
+              stops: currentStops
+            )
+          )
+          return
+        }
+
+        let readyStop: TrackedStopEta
+        if stop.updatedAt == nil || stop.needsRefresh(now: Date(), minAgeSeconds: 20) {
+          let refreshed = await LiveActivityKmbFetcher.refreshAllStops([stop])
+          readyStop = refreshed.first ?? stop
+        } else {
+          readyStop = stop
+        }
+
+        let nextStops = Array((currentStops + [readyStop]).prefix(4))
+        let updatedAt = nextStops.compactMap(\.updatedAt).max() ?? Date()
+        let response = await self.performSyncStops(nextStops, updatedAt: updatedAt)
+        let ok = (response["ok"] as? Bool) == true
+        let errorCode = response["errorCode"] as? String
+        let finalStops = self.currentLiveActivityStops()
+
+        if ok {
+          self.withLock {
+            self.pendingWatchStart = nil
+          }
+          if let primary = self.liveActivities().first {
+            if self.latestPushToken(for: primary) == nil {
+              if let waitedToken = await self.waitForPushToken(of: primary, timeoutSeconds: 5) {
+                self.storePushToken(waitedToken, for: primary.id)
+              }
+            }
+            await self.registerWithBackendAndWait(
+              activityId: primary.id,
+              stops: finalStops,
+              force: true
+            )
+          }
+          self.broadcastStateObservers(activeKeys: finalStops.map(\.key))
+          continuation.resume(
+            returning: WatchToggleResult(
+              ok: true,
+              action: "added",
+              errorCode: nil,
+              stops: finalStops
+            )
+          )
+          return
+        }
+
+        if errorCode == "foregroundRequired" {
+          self.withLock {
+            self.pendingWatchStart = PendingWatchStart(stop: readyStop, requestedAt: Date())
+          }
+        }
+        continuation.resume(
+          returning: WatchToggleResult(
+            ok: false,
+            action: "add",
+            errorCode: errorCode ?? "failed",
+            stops: finalStops
+          )
+        )
+      }
     }
   }
 
@@ -665,17 +1176,9 @@ private final class LiveActivityManager {
       }
       await primary.update(content)
       observeActivity(primary)
-      if let tokenData = primary.pushToken {
-        let hexToken = Self.hexString(from: tokenData)
-        withLock {
-          if pushTokensByActivityId[primary.id] == nil {
-            pushTokensByActivityId[primary.id] = hexToken
-          }
-        }
-      }
-      Task { [weak self] in
-        await self?.registerWithBackendIfNeeded(activityId: primary.id, stops: clampedStops)
-      }
+      recordLatestPushToken(from: primary)
+      scheduleRegistration(activityId: primary.id, stops: clampedStops, force: false)
+      WatchSessionManager.shared.updateLiveActivityStops(clampedStops)
       for extra in existing.dropFirst() {
         await extra.end(nil, dismissalPolicy: .immediate)
         cancelObservers(for: extra.id)
@@ -701,18 +1204,47 @@ private final class LiveActivityManager {
         pushType: .token
       )
       observeActivity(activity)
-      if let tokenData = activity.pushToken {
-        await handlePushToken(tokenData, for: activity)
-      }
+      recordLatestPushToken(from: activity)
+      scheduleRegistration(activityId: activity.id, stops: clampedStops, force: true)
+      WatchSessionManager.shared.updateLiveActivityStops(clampedStops)
       return [
         "ok": true,
         "activeCount": clampedStops.count,
       ]
-    } catch {
-      let actualKeys = currentActiveStopKeys()
+    } catch let authError as ActivityAuthorizationError {
+      let actualStops = currentLiveActivityStops()
+      let actualKeys = actualStops.map(\.key)
       withLock {
         lastKnownActiveKeys = actualKeys
       }
+      WatchSessionManager.shared.updateLiveActivityStops(actualStops)
+      switch authError {
+      case .visibility:
+        return [
+          "ok": false,
+          "errorCode": "foregroundRequired",
+          "errorMessage": authError.localizedDescription,
+        ]
+      case .denied:
+        return [
+          "ok": false,
+          "errorCode": "disabled",
+          "errorMessage": authError.localizedDescription,
+        ]
+      default:
+        return [
+          "ok": false,
+          "errorCode": "failed",
+          "errorMessage": authError.localizedDescription,
+        ]
+      }
+    } catch {
+      let actualStops = currentLiveActivityStops()
+      let actualKeys = actualStops.map(\.key)
+      withLock {
+        lastKnownActiveKeys = actualKeys
+      }
+      WatchSessionManager.shared.updateLiveActivityStops(actualStops)
       return [
         "ok": false,
         "errorCode": "failed",
@@ -735,17 +1267,9 @@ private final class LiveActivityManager {
         await self?.backendClient?.deleteSession(sessionId: sid)
       }
     }
+    stopPathMonitorIfNotNeeded()
     LiveActivityHandler.cancelBackgroundRefresh()
-  }
-
-  private func liveActivities() -> [Activity<BusEtaActivityAttributes>] {
-    Activity<BusEtaActivityAttributes>.activities.filter {
-      $0.activityState == .active || $0.activityState == .stale
-    }
-  }
-
-  private func currentActiveStopKeys() -> [String] {
-    liveActivities().first?.content.state.stops.map(\.key) ?? []
+    WatchSessionManager.shared.updateLiveActivityStops([])
   }
 
   private func observeActivity(_ activity: Activity<BusEtaActivityAttributes>) {
@@ -763,10 +1287,11 @@ private final class LiveActivityManager {
           Task { [weak self] in
             await self?.backendClient?.deleteSession(sessionId: sid)
           }
+          self.stopPathMonitorIfNotNeeded()
           if self.liveActivities().isEmpty {
             LiveActivityHandler.cancelBackgroundRefresh()
           }
-          self.notifyIfActiveKeysChanged()
+          self.notifyIfStateChanged()
           break
         }
       }
@@ -775,18 +1300,18 @@ private final class LiveActivityManager {
     let contentTask = Task { [weak self] in
       for await _ in activity.contentUpdates {
         guard let self, !Task.isCancelled else { break }
-        self.notifyIfActiveKeysChanged()
+        self.notifyIfStateChanged()
       }
     }
 
     let pushTokenTask = Task { [weak self] in
       guard let self else { return }
       if let initialToken = activity.pushToken {
-        await self.handlePushToken(initialToken, for: activity)
+        self.handlePushToken(initialToken, for: activity)
       }
       for await tokenData in activity.pushTokenUpdates {
         guard !Task.isCancelled else { break }
-        await self.handlePushToken(tokenData, for: activity)
+        self.handlePushToken(tokenData, for: activity)
       }
     }
 
@@ -801,113 +1326,260 @@ private final class LiveActivityManager {
     }
   }
 
+  private func recordLatestPushToken(from activity: Activity<BusEtaActivityAttributes>) {
+    guard let tokenData = activity.pushToken else { return }
+    let hexToken = Self.hexString(from: tokenData)
+    storePushToken(hexToken, for: activity.id)
+  }
+
+  private func latestPushToken(for activity: Activity<BusEtaActivityAttributes>) -> String? {
+    if let tokenData = activity.pushToken {
+      let hexToken = Self.hexString(from: tokenData)
+      if !hexToken.isEmpty {
+        storePushToken(hexToken, for: activity.id)
+        return hexToken
+      }
+    }
+    return withLock { pushTokensByActivityId[activity.id] }
+  }
+
+  private func storePushToken(_ hexToken: String, for activityId: String) {
+    guard !hexToken.isEmpty else { return }
+    withLock {
+      pushTokensByActivityId[activityId] = hexToken
+    }
+  }
+
   private func handlePushToken(
     _ tokenData: Data,
     for activity: Activity<BusEtaActivityAttributes>
-  ) async {
+  ) {
     let hexToken = Self.hexString(from: tokenData)
     guard !hexToken.isEmpty else { return }
-    withLock {
+    let changed = withLock { () -> Bool in
+      let previous = pushTokensByActivityId[activity.id]
       pushTokensByActivityId[activity.id] = hexToken
+      return previous != hexToken
     }
     let stops = Array(activity.content.state.stops.prefix(4))
-    await registerWithBackendIfNeeded(activityId: activity.id, stops: stops)
+    guard !stops.isEmpty else { return }
+    scheduleRegistration(activityId: activity.id, stops: stops, force: changed)
   }
 
-  func refreshBackendRegistrationsForForeground() {
-    for activity in liveActivities() {
-      observeActivity(activity)
-      if let tokenData = activity.pushToken {
-        let hexToken = Self.hexString(from: tokenData)
-        if !hexToken.isEmpty {
-          withLock {
-            if pushTokensByActivityId[activity.id] == nil {
-              pushTokensByActivityId[activity.id] = hexToken
-            }
+  private func waitForPushToken(
+    of activity: Activity<BusEtaActivityAttributes>,
+    timeoutSeconds: TimeInterval
+  ) async -> String? {
+    if let existing = latestPushToken(for: activity) {
+      return existing
+    }
+    return await withTaskGroup(of: String?.self) { group in
+      group.addTask {
+        for await tokenData in activity.pushTokenUpdates {
+          let hex = Self.hexString(from: tokenData)
+          if !hex.isEmpty {
+            return hex
           }
         }
+        return nil
       }
-      let stops = Array(activity.content.state.stops.prefix(4))
-      guard !stops.isEmpty else { continue }
-      Task { [weak self] in
-        await self?.registerWithBackendIfNeeded(
-          activityId: activity.id,
-          stops: stops,
-          minRefreshAge: Self.foregroundRefreshMinAgeSeconds
-        )
+      group.addTask {
+        let ns = UInt64(max(0.1, timeoutSeconds) * 1_000_000_000.0)
+        try? await Task.sleep(nanoseconds: ns)
+        return nil
       }
+      let first = await group.next() ?? nil
+      group.cancelAll()
+      return first
     }
   }
 
-  private func registerWithBackendIfNeeded(
+  private func scheduleRegistration(
     activityId: String,
     stops: [TrackedStopEta],
-    minRefreshAge: TimeInterval = LiveActivityManager.registrationRefreshAgeSeconds
-  ) async {
-    guard let backendClient else { return }
+    minRefreshAge: TimeInterval = LiveActivityCoordinator.registrationRefreshAgeSeconds,
+    force: Bool
+  ) {
+    guard backendClient != nil else { return }
     let clampedStops = Array(stops.prefix(4))
     guard !clampedStops.isEmpty else { return }
 
-    let stopsMeta = clampedStops.map(StopMetaFingerprint.init)
-    let now = Date()
-    let pushToken: String? = withLock {
-      guard let token = pushTokensByActivityId[activityId], !token.isEmpty else {
-        return nil
+    let shouldSpawn: Bool = withLock {
+      registrationGeneration += 1
+      let existingForce = registrationDemands[activityId]?.force ?? false
+      registrationDemands[activityId] = RegistrationDemand(
+        stops: clampedStops,
+        force: force || existingForce,
+        generation: registrationGeneration
+      )
+      if registrationTasks[activityId] != nil {
+        return false
       }
-      if let inFlight = inFlightRegistrations[activityId],
-        inFlight.pushToken == token,
-        inFlight.stopsMeta == stopsMeta
-      {
-        return nil
+      registrationTasks[activityId] = Task { [weak self] in
+        await self?.drainRegistrations(for: activityId, defaultMinRefreshAge: minRefreshAge)
       }
-      if let previous = lastRegisteredSnapshots[activityId],
-        previous.pushToken == token,
-        previous.stopsMeta == stopsMeta,
-        now.timeIntervalSince(previous.registeredAt) < minRefreshAge
-      {
-        return nil
-      }
-      inFlightRegistrations[activityId] = (pushToken: token, stopsMeta: stopsMeta)
-      return token
+      return true
     }
-    guard let pushToken else { return }
+    _ = shouldSpawn
+  }
 
-    defer {
+  private func registerWithBackendAndWait(
+    activityId: String,
+    stops: [TrackedStopEta],
+    force: Bool
+  ) async {
+    scheduleRegistration(activityId: activityId, stops: stops, force: force)
+    let task = withLock { registrationTasks[activityId] }
+    await task?.value
+  }
+
+  private func drainRegistrations(for activityId: String, defaultMinRefreshAge: TimeInterval) async {
+    guard let backendClient else {
       withLock {
-        if let inFlight = inFlightRegistrations[activityId],
-          inFlight.pushToken == pushToken,
-          inFlight.stopsMeta == stopsMeta
+        registrationDemands.removeValue(forKey: activityId)
+        registrationTasks.removeValue(forKey: activityId)
+      }
+      return
+    }
+
+    while !Task.isCancelled {
+      let step: (demand: RegistrationDemand, pushToken: String, stopsMeta: [StopMetaFingerprint])? = withLock {
+        guard let demand = registrationDemands[activityId] else {
+          registrationTasks.removeValue(forKey: activityId)
+          return nil
+        }
+        guard let token = pushTokensByActivityId[activityId], !token.isEmpty else {
+          registrationDemands.removeValue(forKey: activityId)
+          registrationTasks.removeValue(forKey: activityId)
+          return nil
+        }
+        let stopsMeta = demand.stops.map(StopMetaFingerprint.init)
+        if !demand.force,
+          let previous = lastRegisteredSnapshots[activityId],
+          previous.pushToken == token,
+          previous.stopsMeta == stopsMeta,
+          Date().timeIntervalSince(previous.registeredAt) < defaultMinRefreshAge
         {
-          inFlightRegistrations.removeValue(forKey: activityId)
+          registrationDemands.removeValue(forKey: activityId)
+          registrationTasks.removeValue(forKey: activityId)
+          return nil
         }
+        registrationDemands.removeValue(forKey: activityId)
+        return (demand, token, stopsMeta)
+      }
+
+      guard let step else { return }
+
+      let sid = sessionId(for: activityId)
+      let succeeded = await backendClient.upsertSession(
+        sessionId: sid,
+        pushToken: step.pushToken,
+        stops: step.demand.stops
+      )
+
+      if succeeded {
+        let now = Date()
+        persistLastRegisteredAt(now, for: activityId)
+        withLock {
+          if pushTokensByActivityId[activityId] == step.pushToken {
+            lastRegisteredSnapshots[activityId] = RegisteredSnapshot(
+              pushToken: step.pushToken,
+              stopsMeta: step.stopsMeta,
+              registeredAt: now
+            )
+          }
+          failedActivityIds.remove(activityId)
+        }
+        stopPathMonitorIfNotNeeded()
+      } else {
+        withLock {
+          failedActivityIds.insert(activityId)
+        }
+        startPathMonitorIfNeeded()
       }
     }
 
-    let sid = sessionId(for: activityId)
-    let succeeded = await backendClient.upsertSession(
-      sessionId: sid,
-      pushToken: pushToken,
-      stops: clampedStops
-    )
-    if succeeded {
-      withLock {
-        if pushTokensByActivityId[activityId] == pushToken {
-          lastRegisteredSnapshots[activityId] = RegisteredSnapshot(
-            pushToken: pushToken,
-            stopsMeta: stopsMeta,
-            registeredAt: Date()
-          )
-        }
-      }
+    withLock {
+      registrationTasks.removeValue(forKey: activityId)
     }
   }
 
+  private func startPathMonitorIfNeeded() {
+    let shouldStart = withLock { () -> Bool in
+      if pathMonitor != nil || failedActivityIds.isEmpty {
+        return false
+      }
+      let monitor = NWPathMonitor()
+      pathMonitor = monitor
+      monitor.pathUpdateHandler = { [weak self] path in
+        guard let self, path.status == .satisfied else { return }
+        self.retryFailedRegistrations()
+      }
+      monitor.start(queue: pathMonitorQueue)
+      return true
+    }
+    _ = shouldStart
+  }
+
+  private func stopPathMonitorIfNotNeeded() {
+    let monitorToCancel: NWPathMonitor? = withLock {
+      guard failedActivityIds.isEmpty else { return nil }
+      let monitor = pathMonitor
+      pathMonitor = nil
+      return monitor
+    }
+    monitorToCancel?.cancel()
+  }
+
+  private func retryFailedRegistrations() {
+    let ids = withLock { Array(failedActivityIds) }
+    guard !ids.isEmpty else {
+      stopPathMonitorIfNotNeeded()
+      return
+    }
+    let activeById = Dictionary(uniqueKeysWithValues: liveActivities().map { ($0.id, $0) })
+    for id in ids {
+      guard let activity = activeById[id] else {
+        withLock { failedActivityIds.remove(id) }
+        continue
+      }
+      recordLatestPushToken(from: activity)
+      let stops = Array(activity.content.state.stops.prefix(4))
+      guard !stops.isEmpty else {
+        withLock { failedActivityIds.remove(id) }
+        continue
+      }
+      scheduleRegistration(activityId: id, stops: stops, force: true)
+    }
+    stopPathMonitorIfNotNeeded()
+  }
+
   private func clearPushState(for activityId: String) {
-    withLock {
+    let taskToCancel: Task<Void, Never>? = withLock {
       pushTokensByActivityId.removeValue(forKey: activityId)
       lastRegisteredSnapshots.removeValue(forKey: activityId)
-      inFlightRegistrations.removeValue(forKey: activityId)
+      registrationDemands.removeValue(forKey: activityId)
+      failedActivityIds.remove(activityId)
+      return registrationTasks.removeValue(forKey: activityId)
     }
+    taskToCancel?.cancel()
+    UserDefaults.standard.removeObject(forKey: Self.lastRegisteredAtDefaultsPrefix + activityId)
+  }
+
+  private func lastRegisteredAt(for activityId: String) -> Date? {
+    if let snapshot = withLock({ lastRegisteredSnapshots[activityId] }) {
+      return snapshot.registeredAt
+    }
+    let timestamp = UserDefaults.standard.double(forKey: Self.lastRegisteredAtDefaultsPrefix + activityId)
+    guard timestamp > 0 else { return nil }
+    return Date(timeIntervalSince1970: timestamp)
+  }
+
+  private func persistLastRegisteredAt(_ date: Date, for activityId: String) {
+    UserDefaults.standard.set(
+      date.timeIntervalSince1970,
+      forKey: Self.lastRegisteredAtDefaultsPrefix + activityId
+    )
   }
 
   private func sessionId(for activityId: String) -> String {
@@ -936,17 +1608,32 @@ private final class LiveActivityManager {
     tasks?.forEach { $0.cancel() }
   }
 
-  private func notifyIfActiveKeysChanged() {
-    let currentKeys = currentActiveStopKeys()
-    let shouldNotify: Bool = withLock {
+  private func broadcastStateObservers(activeKeys: [String]) {
+    let observers = withLock { () -> [([String]) -> Void] in
+      lastKnownActiveKeys = activeKeys
+      return Array(stateObservers.values)
+    }
+    for observer in observers {
+      observer(activeKeys)
+    }
+  }
+
+  private func notifyIfStateChanged() {
+    let currentStops = currentLiveActivityStops()
+    let currentKeys = currentStops.map(\.key)
+    WatchSessionManager.shared.updateLiveActivityStops(currentStops)
+
+    let observersToNotify: [([String]) -> Void]? = withLock {
       if lastKnownActiveKeys == currentKeys {
-        return false
+        return nil
       }
       lastKnownActiveKeys = currentKeys
-      return true
+      return Array(stateObservers.values)
     }
-    if shouldNotify {
-      onStateChanged(currentKeys)
+    if let observersToNotify {
+      for observer in observersToNotify {
+        observer(currentKeys)
+      }
     }
   }
 

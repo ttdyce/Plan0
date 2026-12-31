@@ -31,7 +31,7 @@ class SceneDelegate: FlutterSceneDelegate {
   }
 
   override func sceneDidEnterBackground(_ scene: UIScene) {
-    LiveActivityHandler.scheduleBackgroundRefreshIfNeeded()
+    LiveActivityHandler.prepareForBackground()
     super.sceneDidEnterBackground(scene)
   }
 }

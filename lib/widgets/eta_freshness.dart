@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../bus_service.dart';
@@ -293,9 +296,11 @@ class _EtaFreshnessLightState extends State<EtaFreshnessLight>
   }
 }
 
-/// Displays an ETA minute integer with a directional vertical roll when changed.
+/// Displays an ETA minute integer with a per-digit iOS-style rolling transition.
 ///
-/// Increases slide upward (`+1`); decreases slide downward (`-1`).
+/// Only changing digits animate; increases roll upward (`+1`) and decreases
+/// roll downward (`-1`), with subtle scale, opacity, blur, and right-to-left
+/// stagger modeled after SwiftUI's `.contentTransition(.numericText(...))`.
 class AnimatedEtaMinutes extends StatefulWidget {
   const AnimatedEtaMinutes({
     super.key,
@@ -316,6 +321,11 @@ class AnimatedEtaMinutes extends StatefulWidget {
 
 class _AnimatedEtaMinutesState extends State<AnimatedEtaMinutes>
     with SingleTickerProviderStateMixin {
+  static const _rollCurve = Cubic(0.2, 1.0, 0.32, 1.0);
+  static const _staggerStep = 0.06;
+  static const _maxStagger = 0.18;
+  static const _columnDurationFraction = 0.82;
+
   late final AnimationController _controller;
   int? _previousMinutes;
   int _direction = 1;
@@ -326,7 +336,7 @@ class _AnimatedEtaMinutesState extends State<AnimatedEtaMinutes>
     _controller =
         AnimationController(
           vsync: this,
-          duration: const Duration(milliseconds: 320),
+          duration: const Duration(milliseconds: 380),
         )..addStatusListener((status) {
           if (status == AnimationStatus.completed && mounted) {
             setState(() => _previousMinutes = null);
@@ -355,72 +365,168 @@ class _AnimatedEtaMinutesState extends State<AnimatedEtaMinutes>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final currentText = Text(
-      '${widget.minutes}',
+  Widget _buildDigitText(String digit) {
+    return Text(
+      digit,
       style: widget.style,
       strutStyle: widget.strutStyle,
       maxLines: 1,
       softWrap: false,
     );
+  }
 
-    final previous = _previousMinutes;
-    final Widget content;
-    if (previous == null || !_controller.isAnimating) {
-      content = currentText;
-    } else {
-      final previousText = Text(
-        '$previous',
-        style: widget.style,
-        strutStyle: widget.strutStyle,
-        maxLines: 1,
-        softWrap: false,
+  Widget _buildTransformedDigit({
+    required String digit,
+    required double offsetY,
+    required double scale,
+    required double opacity,
+    required double blurSigma,
+  }) {
+    Widget child = FractionalTranslation(
+      translation: Offset(0, offsetY),
+      child: Transform.scale(scale: scale, child: _buildDigitText(digit)),
+    );
+    if (blurSigma > 0.05) {
+      child = ImageFiltered(
+        imageFilter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+        child: child,
       );
-      content = AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final t = Curves.easeOutCubic.transform(_controller.value);
-          return Stack(
-            alignment: Alignment.centerRight,
-            clipBehavior: Clip.none,
-            children: [
-              FractionalTranslation(
-                translation: Offset(0, _direction * (1.0 - t)),
-                child: Opacity(opacity: t.clamp(0.0, 1.0), child: currentText),
+    }
+    return Opacity(opacity: opacity.clamp(0.0, 1.0), child: child);
+  }
+
+  Widget _buildAnimatedColumn({
+    required String? oldDigit,
+    required String? newDigit,
+    required double t,
+  }) {
+    if (oldDigit == newDigit) {
+      return _buildDigitText(newDigit ?? '');
+    }
+
+    if (oldDigit != null && newDigit != null) {
+      final incoming = _buildTransformedDigit(
+        digit: newDigit,
+        offsetY: _direction * 0.62 * (1.0 - t),
+        scale: 0.72 + 0.28 * t,
+        opacity: (t - 0.08) / 0.92,
+        blurSigma: 2.0 * (1.0 - t),
+      );
+      final outgoing = _buildTransformedDigit(
+        digit: oldDigit,
+        offsetY: -_direction * 0.62 * t,
+        scale: 1.0 - 0.28 * t,
+        opacity: 1.0 - t * 1.15,
+        blurSigma: 2.0 * t,
+      );
+      return ClipRect(
+        child: Stack(
+          alignment: Alignment.center,
+          clipBehavior: Clip.none,
+          children: [
+            incoming,
+            Positioned.fill(
+              child: OverflowBox(
+                maxWidth: double.infinity,
+                alignment: Alignment.center,
+                child: outgoing,
               ),
-              Positioned.fill(
-                child: OverflowBox(
-                  maxWidth: double.infinity,
-                  alignment: Alignment.centerRight,
-                  child: FractionalTranslation(
-                    translation: Offset(0, -_direction * t),
-                    child: Opacity(
-                      opacity: (1.0 - t).clamp(0.0, 1.0),
-                      child: previousText,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+            ),
+          ],
+        ),
       );
     }
 
-    final Widget maybeSized = widget.animateSize
-        ? AnimatedSize(
-            duration: const Duration(milliseconds: 240),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.centerRight,
-            child: content,
+    final isEntering = oldDigit == null;
+    final digitWidget = isEntering
+        ? _buildTransformedDigit(
+            digit: newDigit!,
+            offsetY: _direction * 0.62 * (1.0 - t),
+            scale: 0.72 + 0.28 * t,
+            opacity: (t - 0.08) / 0.92,
+            blurSigma: 2.0 * (1.0 - t),
           )
-        : content;
+        : _buildTransformedDigit(
+            digit: oldDigit,
+            offsetY: -_direction * 0.62 * t,
+            scale: 1.0 - 0.28 * t,
+            opacity: 1.0 - t * 1.15,
+            blurSigma: 2.0 * t,
+          );
 
-    if (previous == null || !_controller.isAnimating) {
-      return maybeSized;
+    if (!widget.animateSize) {
+      return ClipRect(child: digitWidget);
     }
-    return ClipRect(child: maybeSized);
+
+    final widthFactor = (isEntering ? t : 1.0 - t).clamp(0.0, 1.0);
+    return ClipRect(
+      child: Align(
+        alignment: Alignment.center,
+        widthFactor: widthFactor,
+        child: digitWidget,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final previous = _previousMinutes;
+    if (previous == null || !_controller.isAnimating) {
+      return _buildDigitText('${widget.minutes}');
+    }
+
+    final oldText = '$previous';
+    final newText = '${widget.minutes}';
+    final maxLen = math.max(oldText.length, newText.length);
+    final oldDigits = List<String?>.generate(maxLen, (i) {
+      final index = i - (maxLen - oldText.length);
+      return index >= 0 ? oldText[index] : null;
+    });
+    final newDigits = List<String?>.generate(maxLen, (i) {
+      final index = i - (maxLen - newText.length);
+      return index >= 0 ? newText[index] : null;
+    });
+
+    final staggerRanks = List<int>.filled(maxLen, 0);
+    var rank = 0;
+    for (var i = maxLen - 1; i >= 0; i--) {
+      if (oldDigits[i] != newDigits[i]) {
+        staggerRanks[i] = rank++;
+      }
+    }
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final rawValue = _controller.value;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            for (var i = 0; i < maxLen; i++)
+              _buildAnimatedColumn(
+                oldDigit: oldDigits[i],
+                newDigit: newDigits[i],
+                t: oldDigits[i] == newDigits[i]
+                    ? 1.0
+                    : Interval(
+                        math.min(_maxStagger, staggerRanks[i] * _staggerStep),
+                        math.min(
+                          1.0,
+                          math.min(
+                                _maxStagger,
+                                staggerRanks[i] * _staggerStep,
+                              ) +
+                              _columnDurationFraction,
+                        ),
+                        curve: _rollCurve,
+                      ).transform(rawValue),
+              ),
+          ],
+        );
+      },
+    );
   }
 }
 
@@ -609,7 +715,7 @@ class SecondaryArrivalLine extends StatelessWidget {
                 key: ValueKey('eta-secondary-$identityKey-$i'),
                 minutes: data.subsequentMinutes[i],
                 style: secondaryStyle,
-                animateSize: false,
+                animateSize: true,
               ),
             ),
           );

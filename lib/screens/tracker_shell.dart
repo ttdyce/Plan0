@@ -11,6 +11,7 @@ import '../live_activity_service.dart';
 import '../location_service.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../watch_sync_service.dart';
 import '../widgets/bus_ui.dart';
 import '../widgets/eta_sound_wave_bar.dart';
 import 'home_screen.dart';
@@ -18,6 +19,7 @@ import 'nearby_screen.dart';
 import 'route_details_screen.dart';
 import 'route_stop_picker_screen.dart';
 import 'search_screen.dart';
+import 'settings_screen.dart';
 
 class _TabNavigatorObserver extends NavigatorObserver {
   _TabNavigatorObserver({required this.onHasSubRouteChanged});
@@ -141,6 +143,7 @@ class _TrackerShellState extends State<TrackerShell> {
   final _searchController = TextEditingController();
   final ValueNotifier<bool> _nearbyFetching = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _homeFetching = ValueNotifier<bool>(false);
+  final WatchSyncService _watchSyncService = WatchSyncService();
 
   final List<GlobalKey<NavigatorState>> _tabNavigatorKeys = List.generate(
     3,
@@ -233,6 +236,7 @@ class _TrackerShellState extends State<TrackerShell> {
     ) {
       if (mounted && identical(_catalog, future)) {
         _loadedCatalog = cached;
+        _syncPinnedStopsToWatch();
         _schedulePendingOpenStop();
       }
       return cached;
@@ -301,7 +305,19 @@ class _TrackerShellState extends State<TrackerShell> {
     notifier.value = fetching;
   }
 
+  void _syncPinnedStopsToWatch() {
+    final catalog = _loadedCatalog;
+    if (catalog == null || !widget.homeStore.loaded) return;
+    unawaited(
+      _watchSyncService.syncPinnedStops(
+        pinnedStops: widget.homeStore.pinnedStops,
+        catalog: catalog.data,
+      ),
+    );
+  }
+
   void _onHomeStoreChanged() {
+    _syncPinnedStopsToWatch();
     final nextEmpty = widget.homeStore.isEmpty;
     if ((nextEmpty != _homeEmpty || (_editingHome && nextEmpty)) && mounted) {
       setState(() {
@@ -359,6 +375,13 @@ class _TrackerShellState extends State<TrackerShell> {
           tabActiveListenable: _tabActiveNotifiers[tabIndex],
         ),
       ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    FocusScope.of(context).unfocus();
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute<void>(builder: (context) => const SettingsScreen()),
     );
   }
 
@@ -590,6 +613,14 @@ class _TrackerShellState extends State<TrackerShell> {
                     },
                     icon: const Icon(Icons.edit_outlined),
                   ),
+                IconButton(
+                  tooltip: '設定',
+                  onPressed: () {
+                    AppHaptics.tabSwitch();
+                    unawaited(_openSettings());
+                  },
+                  icon: const Icon(Icons.settings_outlined),
+                ),
               ],
             ],
           ),

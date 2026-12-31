@@ -242,18 +242,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSectionHeader(BuildContext context, {required String title}) {
-    final theme = Theme.of(context);
-    final tokens = BusTrackerTheme.of(context);
-    return Text(
-      title,
-      style: theme.textTheme.titleMedium?.copyWith(
-        color: tokens.textPrimary,
-        fontWeight: FontWeight.w700,
-      ),
-    );
-  }
-
   Widget _buildStopGroupHeader(
     BuildContext context,
     PinnedStopGroup group,
@@ -266,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case HomeGroupBy.stop:
         final stopInfo = widget.catalog.data.stopsById[group.key];
         if (stopInfo == null) {
-          content = _buildSectionHeader(context, title: '未能辨識的站點');
+          content = const CollectionSectionHeader(title: '未能辨識的站點');
         } else {
           content = Wrap(
             spacing: 6,
@@ -305,52 +293,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 8),
       child: content,
-    );
-  }
-
-  Widget _wrapDismissible({
-    required Key dismissKey,
-    required VoidCallback onDismissed,
-    required Widget child,
-  }) {
-    final theme = Theme.of(context);
-    final tokens = BusTrackerTheme.of(context);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: Dismissible(
-        key: dismissKey,
-        direction: DismissDirection.endToStart,
-        background: const SizedBox.shrink(),
-        secondaryBackground: Container(
-          decoration: BoxDecoration(
-            color: tokens.freshnessStale,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          alignment: Alignment.centerRight,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.delete_outline, color: tokens.onOperatorAccent),
-              const SizedBox(width: 6),
-              Text(
-                '移除',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: tokens.onOperatorAccent,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-        onUpdate: (details) {
-          if (details.reached != details.previousReached) {
-            AppHaptics.swipeThreshold();
-          }
-        },
-        onDismissed: (_) => onDismissed(),
-        child: child,
-      ),
     );
   }
 
@@ -458,7 +400,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final itemContent = Padding(
       key: canReorder ? null : ValueKey('home-stop-${stop.key}'),
       padding: const EdgeInsets.only(bottom: 8),
-      child: _wrapDismissible(
+      child: DismissibleCollectionItem(
         dismissKey: ValueKey('dismiss-stop-${stop.key}'),
         onDismissed: removeStop,
         child: Row(
@@ -496,7 +438,6 @@ class _HomeScreenState extends State<HomeScreen> {
     int index, {
     required bool canReorder,
   }) {
-    final theme = Theme.of(context);
     final tokens = BusTrackerTheme.of(context);
     final route = widget.catalog.data.routesByKey[pinned.routeKey];
 
@@ -526,74 +467,23 @@ class _HomeScreenState extends State<HomeScreen> {
         onRemove: removeRoute,
       );
     } else {
-      card = Card(
-        color: tokens.cardSurface,
-        elevation: 0,
-        surfaceTintColor: Colors.transparent,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: tokens.cardBorder),
-        ),
-        child: InkWell(
-          onTap: widget.editing ? null : () => widget.onOpenRoute(route, null),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    RouteBadge(number: route.number),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        '往 ${route.destination}',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: tokens.textPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    if (widget.editing)
-                      IconButton(
-                        tooltip: '移除路線',
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 36,
-                          minHeight: 36,
-                        ),
-                        icon: Icon(
-                          Icons.delete_outline,
-                          size: 22,
-                          color: tokens.freshnessStale,
-                        ),
-                        onPressed: removeRoute,
-                      ),
-                  ],
+      card = RouteInfoCard(
+        route: route,
+        onTap: widget.editing ? null : () => widget.onOpenRoute(route, null),
+        trailing: widget.editing
+            ? IconButton(
+                tooltip: '移除路線',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 22,
+                  color: tokens.freshnessStale,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  '${route.origin} → ${route.destination}',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: tokens.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    MetaChip(label: route.direction.label),
-                    MetaChip(label: route.serviceLabel),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+                onPressed: removeRoute,
+              )
+            : null,
       );
     }
 
@@ -603,7 +493,7 @@ class _HomeScreenState extends State<HomeScreen> {
       enabled: !widget.editing && canReorder,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: _wrapDismissible(
+        child: DismissibleCollectionItem(
           dismissKey: ValueKey('dismiss-route-${pinned.key}'),
           onDismissed: removeRoute,
           child: Row(
@@ -640,12 +530,13 @@ class _HomeScreenState extends State<HomeScreen> {
           if (widget.catalog.warning case final String warning) warning,
           if (widget.homeStore.warning case final String warning) warning,
         ];
-        if (widget.homeStore.isEmpty) {
+        final homeCollection = widget.homeStore.homeCollection;
+        if (homeCollection.isEmpty) {
           return _buildEmptyState(context, warnings);
         }
-        final pinnedStops = widget.homeStore.pinnedStops;
-        final pinnedRoutes = widget.homeStore.pinnedRoutes;
-        final groupBy = widget.homeStore.groupBy;
+        final pinnedStops = homeCollection.stops;
+        final pinnedRoutes = homeCollection.routes;
+        final groupBy = homeCollection.groupBy;
         final isGrouped = groupBy != HomeGroupBy.none;
         final canReorderStops = !isGrouped && pinnedStops.length > 1;
         final stopGroups = isGrouped
@@ -782,8 +673,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           16,
                           8,
                         ),
-                        sliver: SliverToBoxAdapter(
-                          child: _buildSectionHeader(context, title: '置頂路線'),
+                        sliver: const SliverToBoxAdapter(
+                          child: CollectionSectionHeader(title: '置頂路線'),
                         ),
                       ),
                       SliverPadding(

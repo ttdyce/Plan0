@@ -23,11 +23,223 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+        </activity>
+        <activity-alias
+            android:name=".MainActivityDefault"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher"
+            android:enabled="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityMono"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_mono"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityBlue"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_blue"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityOrange"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_orange"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGreen"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_green"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityPurple"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_purple"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityLight"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_light"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityMonoLight"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_mono_light"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityBlueLight"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_blue_light"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityOrangeLight"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_orange_light"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGreenLight"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_green_light"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityPurpleLight"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_purple_light"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivitySystem"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_system"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityMonoSystem"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_mono_system"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityBlueSystem"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_blue_system"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityOrangeSystem"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_orange_system"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityGreenSystem"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_green_system"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityPurpleSystem"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Plan 0"
+            android:icon="@mipmap/ic_launcher_purple_system"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

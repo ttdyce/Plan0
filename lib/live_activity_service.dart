@@ -256,6 +256,7 @@ class LiveActivityController extends ChangeNotifier
   Timer? _debounceTimer;
   Future<void> _operationChain = Future<void>.value();
   int _syncInFlightCount = 0;
+  int _fetchGeneration = 0;
   DateTime? _lastSyncCompletedAt;
   bool _reconcileAfterSync = false;
   RouteStop? _pendingOpenStop;
@@ -449,6 +450,10 @@ class LiveActivityController extends ChangeNotifier
     final wasActive = _foreground;
     _foreground = active;
     if (!active) {
+      _fetchGeneration++;
+      for (final item in _trackedStops) {
+        item.loading = false;
+      }
       _stopFreshnessTimer();
       _cancelDebounce();
       return;
@@ -629,6 +634,7 @@ class LiveActivityController extends ChangeNotifier
                   ..hasError = nativeStop.hasError
                   ..updatedAt = nativeUpdatedAt ?? existing.updatedAt
                   ..lastAttemptAt = nativeUpdatedAt ?? existing.lastAttemptAt
+                  ..loading = nativeStop.loading
                   ..lastSyncedStage = nativeStop.lastSyncedStage;
               }
             }
@@ -693,20 +699,32 @@ class LiveActivityController extends ChangeNotifier
   Future<void> _fetchDueStops(List<_TrackedLiveStop> dueStops) async {
     if (_disposed || !_isSupported || dueStops.isEmpty) return;
     final targets = <RouteStop>[];
+    var needsInitialLoadingSync = false;
     for (final item in dueStops) {
       if (item.loading) continue;
       item.loading = true;
+      if (item.updatedAt == null) {
+        needsInitialLoadingSync = true;
+      }
       targets.add(item.stop);
     }
     if (targets.isEmpty) return;
 
+    final generation = _fetchGeneration;
     _cancelDebounce();
-    unawaited(
-      _enqueue(() async {
-        if (_disposed || !_isSupported || _trackedStops.isEmpty) return;
-        await _syncToNative();
-      }),
-    );
+    if (needsInitialLoadingSync) {
+      unawaited(
+        _enqueue(() async {
+          if (_disposed ||
+              !_isSupported ||
+              _trackedStops.isEmpty ||
+              generation != _fetchGeneration) {
+            return;
+          }
+          await _syncToNative();
+        }),
+      );
+    }
 
     final results = await Future.wait(
       targets.map((stop) async {
@@ -729,7 +747,7 @@ class LiveActivityController extends ChangeNotifier
       }),
     );
 
-    if (_disposed || !_isSupported) return;
+    if (_disposed || !_isSupported || generation != _fetchGeneration) return;
 
     var updatedAny = false;
     for (final result in results) {

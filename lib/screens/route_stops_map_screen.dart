@@ -1817,6 +1817,7 @@ class _CompactMapStopCard extends StatelessWidget {
                             if (hasSecondary) ...[
                               const SizedBox(height: 2),
                               _CompactSecondaryEtaLine(
+                                identityKey: stop.key,
                                 arrivals: arrivals,
                                 now: now,
                                 clockListenable: clockListenable,
@@ -1896,11 +1897,13 @@ class _CompactMapStopCard extends StatelessWidget {
 
 class _CompactSecondaryEtaLine extends StatelessWidget {
   const _CompactSecondaryEtaLine({
+    required this.identityKey,
     required this.arrivals,
     required this.now,
     required this.clockListenable,
   });
 
+  final String identityKey;
   final List<BusArrival>? arrivals;
   final DateTime Function() now;
   final Listenable clockListenable;
@@ -1910,26 +1913,48 @@ class _CompactSecondaryEtaLine extends StatelessWidget {
     Widget buildText() {
       final theme = Theme.of(context);
       final tokens = BusTrackerTheme.of(context);
+      final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
+        fontSize: 11.5,
+        color: tokens.textSecondary,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
       final data = secondaryArrivalData(arrivals, now());
       if (data.remark.isEmpty && data.subsequentMinutes.isEmpty) {
         return const SizedBox.shrink();
       }
-      final parts = <String>[];
+      final spans = <InlineSpan>[];
       if (data.remark.isNotEmpty) {
-        parts.add(data.remark);
+        spans.add(TextSpan(text: data.remark));
       }
       if (data.subsequentMinutes.isNotEmpty) {
-        parts.add('之後：${data.subsequentMinutes.join('、')} 分鐘');
+        if (data.remark.isNotEmpty) {
+          spans.add(const TextSpan(text: ' · '));
+        }
+        spans.add(const TextSpan(text: '之後：'));
+        for (var i = 0; i < data.subsequentMinutes.length; i++) {
+          if (i > 0) {
+            spans.add(const TextSpan(text: '、'));
+          }
+          spans.add(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: AnimatedEtaMinutes(
+                key: ValueKey('map-eta-secondary-$identityKey-$i'),
+                minutes: data.subsequentMinutes[i],
+                style: secondaryStyle,
+                animateSize: true,
+              ),
+            ),
+          );
+        }
+        spans.add(const TextSpan(text: ' 分鐘'));
       }
-      return Text(
-        parts.join(' · '),
+      return Text.rich(
+        TextSpan(children: spans),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.bodySmall?.copyWith(
-          fontSize: 11.5,
-          color: tokens.textSecondary,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
+        style: secondaryStyle,
       );
     }
 

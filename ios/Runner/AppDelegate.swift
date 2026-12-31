@@ -4,8 +4,11 @@ import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var appIconHandler: AppIconHandler?
+  private var appInfoChannel: FlutterMethodChannel?
   private var hapticsHandler: HapticsHandler?
   private var liveActivityHandler: LiveActivityHandler?
+  private var watchSyncHandler: WatchSyncHandler?
 
   override func application(
     _ application: UIApplication,
@@ -20,6 +23,8 @@ import UIKit
       }
     }
     LiveActivityHandler.registerBackgroundTasks()
+    LiveActivityHandler.startCoordinator()
+    WatchSessionManager.shared.activate()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -40,14 +45,34 @@ import UIKit
   }
 
   override func applicationDidEnterBackground(_ application: UIApplication) {
-    LiveActivityHandler.scheduleBackgroundRefreshIfNeeded()
+    LiveActivityHandler.prepareForBackground()
     super.applicationDidEnterBackground(application)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
+    appIconHandler = AppIconHandler(messenger: messenger)
+    let infoChannel = FlutterMethodChannel(name: "plan0/app_info", binaryMessenger: messenger)
+    infoChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "getAppInfo":
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        result([
+          "version": version,
+          "buildNumber": buildNumber,
+          "hasGoogleMapsLicense": true,
+        ])
+      case "getGoogleMapsLicense":
+        result(GMSServices.openSourceLicenseInfo())
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    appInfoChannel = infoChannel
     hapticsHandler = HapticsHandler(messenger: messenger)
     liveActivityHandler = LiveActivityHandler(messenger: messenger)
+    watchSyncHandler = WatchSyncHandler(messenger: messenger)
   }
 }

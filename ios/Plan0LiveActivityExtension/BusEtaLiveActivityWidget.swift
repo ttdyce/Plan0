@@ -205,7 +205,7 @@ private func makeBusEtaActivityConfiguration() -> ActivityConfiguration<BusEtaAc
           state: context.state,
           isStale: context.isStale
         )
-        .padding(.top, 2)
+        .padding(.top, context.state.stops.count >= 3 ? 0 : 2)
       }
     } compactLeading: {
       CompactLeadingView(
@@ -240,6 +240,7 @@ private struct AdaptiveLiveActivityView: View {
         state: state,
         isStale: isStale
       )
+      .widgetURL(URL(string: "plan0://live-activity"))
       .activityBackgroundTint(Color.black.opacity(0.82))
       .activitySystemActionForegroundColor(.white)
     default:
@@ -344,7 +345,7 @@ private struct WatchSingleStopCardView: View {
             isIsland: true,
             fontSize: 20,
             fallbackFontSize: 14.5,
-            barHeight: 3,
+            ringSize: 14,
             horizontalPadding: 8.5,
             verticalPadding: 3
           )
@@ -371,6 +372,7 @@ private struct WatchSingleStopCardView: View {
               .monospacedDigit()
               .foregroundStyle(.white.opacity(0.72))
               .lineLimit(1)
+              .rollingNumericTextTransition(text: secondaryLine)
               .layoutPriority(1)
           } else {
             LastUpdatedLabel(
@@ -400,7 +402,7 @@ private struct WatchTwoByTwoGridView: View {
   var body: some View {
     let isCompact = stops.count >= 3
     let columnSpacing: CGFloat = isCompact ? 3 : 4
-    let rowSpacing: CGFloat = 2.5
+    let rowSpacing: CGFloat = isCompact ? 2 : 2.5
 
     VStack(spacing: rowSpacing) {
       HStack(alignment: .top, spacing: columnSpacing) {
@@ -478,9 +480,9 @@ private struct WatchMiniEtaCardTile: View {
           RoutePill(
             routeNumber: stop.routeNumber,
             accent: accent,
-            fontSize: compact ? 10.5 : 12,
+            fontSize: compact ? 10 : 12,
             minWidth: compact ? 24 : 28,
-            height: compact ? 15 : 18,
+            height: compact ? 14 : 18,
             cornerRadius: compact ? 3.5 : 4.5,
             horizontalPadding: compact ? 3 : 4
           )
@@ -497,12 +499,13 @@ private struct WatchMiniEtaCardTile: View {
           fallbackUpdatedAt: fallbackUpdatedAt,
           earliestUpdatedAt: earliestUpdatedAt,
           isStale: isStale,
-          fontSize: compact ? 15 : 18,
-          fallbackFontSize: compact ? 11.5 : 13,
-          barHeight: compact ? 2 : 2.5,
+          fontSize: compact ? 13.5 : 16.5,
+          fallbackFontSize: compact ? 10.5 : 12.5,
+          ringSize: compact ? 10.5 : 12,
           showPill: true,
           horizontalPadding: compact ? 4 : 6,
-          verticalPadding: compact ? 1 : 2.5
+          verticalPadding: compact ? 1 : 2,
+          showNextEtaNumber: true
         )
         .layoutPriority(1)
 
@@ -535,14 +538,18 @@ private struct WatchCompactFreshnessEta: View {
   let isStale: Bool
   let fontSize: CGFloat
   let fallbackFontSize: CGFloat
-  let barHeight: CGFloat
+  let ringSize: CGFloat
   var showPill: Bool = false
   var horizontalPadding: CGFloat = 5
   var verticalPadding: CGFloat = 1.5
+  var showNextEtaNumber: Bool = false
 
   var body: some View {
     let referenceDate = max(Date(), stop.updatedAt ?? fallbackUpdatedAt)
     let minutes = stop.primaryEtaMinutes(relativeTo: referenceDate)
+    let nextEtaMinutes = showNextEtaNumber
+      ? stop.secondaryEtaMinutes(relativeTo: referenceDate).first
+      : nil
     let isInitialLoading = stop.updatedAt == nil && !stop.hasError && stop.etaTimestampsMs.isEmpty
     let isLoading = stop.loading || isInitialLoading
     let stage = EtaFreshnessStage.evaluate(
@@ -553,14 +560,37 @@ private struct WatchCompactFreshnessEta: View {
     )
     let showFreshnessIndicator = minutes != nil || stop.hasError || isLoading
 
-    let etaLabel: some View = Group {
+    let content = HStack(alignment: .center, spacing: 3) {
+      if showFreshnessIndicator {
+        FreshnessCircularRing(
+          updatedAt: stop.updatedAt,
+          stage: stage,
+          isLoading: isLoading,
+          hasError: stop.hasError,
+          isDark: true,
+          size: ringSize
+        )
+      }
+
       if let minutes {
-        Text("\(minutes) 分")
-          .font(.system(size: fontSize, weight: .bold))
-          .monospacedDigit()
-          .foregroundStyle(.white)
-          .lineLimit(1)
-          .minimumScaleFactor(0.75)
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+          Text("\(minutes) 分")
+            .font(.system(size: fontSize, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .rollingNumericTransition(value: Double(minutes))
+          if let nextEtaMinutes {
+            Text("\(nextEtaMinutes)")
+              .font(.system(size: max(9.5, fontSize * 0.74), weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(.white.opacity(0.68))
+              .lineLimit(1)
+              .minimumScaleFactor(0.75)
+              .rollingNumericTransition(value: Double(nextEtaMinutes))
+          }
+        }
       } else if isLoading {
         Text("…")
           .font(.system(size: fallbackFontSize, weight: .bold))
@@ -581,41 +611,13 @@ private struct WatchCompactFreshnessEta: View {
     }
 
     if showPill {
-      etaLabel
+      content
         .frame(maxWidth: .infinity)
         .padding(.horizontal, horizontalPadding)
-        .padding(.top, verticalPadding)
-        .padding(.bottom, showFreshnessIndicator ? verticalPadding + barHeight + 2 : verticalPadding)
-        .overlay(alignment: .bottom) {
-          if showFreshnessIndicator {
-            FreshnessProgressBar(
-              updatedAt: stop.updatedAt,
-              stage: stage,
-              isLoading: isLoading,
-              hasError: stop.hasError,
-              isDark: true,
-              height: barHeight
-            )
-            .padding(.horizontal, max(horizontalPadding + 2, 7))
-            .padding(.bottom, 2)
-          }
-        }
+        .padding(.vertical, verticalPadding)
         .background(Color.white.opacity(0.14), in: Capsule())
     } else {
-      etaLabel
-        .padding(.bottom, showFreshnessIndicator ? barHeight + 2 : 0)
-        .overlay(alignment: .bottom) {
-          if showFreshnessIndicator {
-            FreshnessProgressBar(
-              updatedAt: stop.updatedAt,
-              stage: stage,
-              isLoading: isLoading,
-              hasError: stop.hasError,
-              isDark: true,
-              height: barHeight
-            )
-          }
-        }
+      content
     }
   }
 }
@@ -637,9 +639,9 @@ private struct LockScreenLiveActivityView: View {
   }
 
   var body: some View {
-    let topPadding: CGFloat = stops.count >= 3 ? 8 : 10
-    let bottomPadding: CGFloat = stops.count >= 3 ? 6 : 8
-    let footerSpacing: CGFloat = stops.count >= 3 ? 4 : 5
+    let topPadding: CGFloat = stops.count >= 3 ? 6 : 10
+    let bottomPadding: CGFloat = stops.count >= 3 ? 5 : 8
+    let footerSpacing: CGFloat = stops.count >= 3 ? 3 : 5
 
     VStack(alignment: .trailing, spacing: footerSpacing) {
       switch stops.count {
@@ -731,7 +733,7 @@ private struct SingleStopCardView: View {
               isIsland: isIsland,
               fontSize: 16,
               fallbackFontSize: 13,
-              barHeight: 3,
+              ringSize: 13.5,
               horizontalPadding: 8,
               verticalPadding: 3.5
             )
@@ -766,6 +768,7 @@ private struct SingleStopCardView: View {
                 .monospacedDigit()
                 .foregroundStyle(secondaryText)
                 .lineLimit(1)
+                .rollingNumericTextTransition(text: secondaryLine)
                 .layoutPriority(1)
             }
           }
@@ -798,8 +801,8 @@ private struct TwoByTwoGridView: View {
 
   var body: some View {
     let isCompact = stops.count >= 3
-    let columnSpacing: CGFloat = isCompact ? 6 : 8
-    let rowSpacing: CGFloat = isCompact ? 5 : 6
+    let columnSpacing: CGFloat = isCompact ? 5 : 8
+    let rowSpacing: CGFloat = isCompact ? (isIsland ? 3.5 : 4) : 6
 
     VStack(spacing: rowSpacing) {
       HStack(alignment: .top, spacing: columnSpacing) {
@@ -869,10 +872,9 @@ private struct MiniEtaCardTile: View {
     let accent = Plan0Colors.operatorAccent(for: stop, isDark: isDark)
     let primaryText: Color = isIsland ? .white : .primary
     let secondaryText: Color = isIsland ? .white.opacity(0.68) : .secondary
-    let cornerRadius: CGFloat = compact ? 10 : 12
-    let secondaryLine = compact
-      ? nil
-      : formatSecondaryArrivalText(stop: stop, fallbackUpdatedAt: fallbackUpdatedAt)
+    let isTight = compact && isIsland
+    let cornerRadius: CGFloat = isTight ? 9 : (compact ? 10 : 12)
+    let remarkText = stop.remark.trimmingCharacters(in: .whitespacesAndNewlines)
 
     OptionalLink(url: stop.deepLinkURL) {
       HStack(spacing: 0) {
@@ -880,21 +882,21 @@ private struct MiniEtaCardTile: View {
           .fill(accent)
           .frame(width: compact ? 3 : 3.5)
 
-        VStack(alignment: .leading, spacing: compact ? 3.5 : 4.5) {
+        VStack(alignment: .leading, spacing: isTight ? 2 : (compact ? 2.5 : 4.5)) {
           HStack(alignment: .center, spacing: 4) {
             RoutePill(
               routeNumber: stop.routeNumber,
               accent: accent,
-              fontSize: compact ? 10 : 11,
-              minWidth: compact ? 28 : 32,
-              height: compact ? 15 : 17,
+              fontSize: isTight ? 9.5 : (compact ? 10 : 11),
+              minWidth: isTight ? 25 : (compact ? 27 : 32),
+              height: isTight ? 14 : (compact ? 15 : 17),
               cornerRadius: compact ? 4 : 4.5,
-              horizontalPadding: compact ? 4 : 4.5
+              horizontalPadding: compact ? 3.5 : 4.5
             )
             .layoutPriority(1)
 
             Text(stop.stopName)
-              .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
+              .font(.system(size: isTight ? 10 : (compact ? 10.5 : 11.5), weight: .semibold))
               .foregroundStyle(compact ? primaryText.opacity(0.9) : primaryText)
               .lineLimit(1)
 
@@ -908,12 +910,13 @@ private struct MiniEtaCardTile: View {
             isStale: isStale,
             isDark: isDark,
             isIsland: isIsland,
-            fontSize: compact ? 16 : 19,
-            fallbackFontSize: compact ? 11.5 : 13,
-            barHeight: compact ? 2.5 : 3,
-            horizontalPadding: compact ? 8 : 10,
-            verticalPadding: compact ? 2.5 : 3.5,
-            expandToFill: true
+            fontSize: isTight ? 13.5 : (compact ? 14.5 : 17),
+            fallbackFontSize: isTight ? 10.5 : (compact ? 11.5 : 12.5),
+            ringSize: isTight ? 11 : (compact ? 12 : 13),
+            horizontalPadding: isTight ? 6 : (compact ? 7 : 9),
+            verticalPadding: compact ? 2 : 3,
+            expandToFill: true,
+            showNextEtaNumber: true
           )
           .layoutPriority(1)
 
@@ -926,8 +929,8 @@ private struct MiniEtaCardTile: View {
 
               Spacer(minLength: 4)
 
-              if let secondaryLine {
-                Text(secondaryLine)
+              if !remarkText.isEmpty {
+                Text(remarkText)
                   .font(.system(size: 10, weight: .medium))
                   .monospacedDigit()
                   .foregroundStyle(secondaryText)
@@ -938,9 +941,9 @@ private struct MiniEtaCardTile: View {
             .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
-        .padding(.leading, compact ? 6.5 : 8)
-        .padding(.trailing, compact ? 6.5 : 8)
-        .padding(.vertical, compact ? 4.5 : 6.5)
+        .padding(.leading, isTight ? 5.5 : (compact ? 6.5 : 8))
+        .padding(.trailing, isTight ? 5.5 : (compact ? 6.5 : 8))
+        .padding(.vertical, isTight ? 3 : (compact ? 3.5 : 6.5))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1008,58 +1011,53 @@ private struct CompactTrailingView: View {
       )
 
       if let minutes {
-        Text("\(minutes) 分")
-          .font(.system(size: 12, weight: .bold))
-          .monospacedDigit()
-          .foregroundStyle(.white)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-          .frame(minWidth: 26)
-          .padding(.bottom, 4.5)
-          .overlay(alignment: .bottom) {
-            FreshnessProgressBar(
-              updatedAt: stop.updatedAt,
-              stage: stage,
-              isLoading: isLoading,
-              hasError: stop.hasError,
-              isDark: true,
-              height: 2.5
-            )
-          }
+        HStack(spacing: 3.5) {
+          FreshnessCircularRing(
+            updatedAt: stop.updatedAt,
+            stage: stage,
+            isLoading: isLoading,
+            hasError: stop.hasError,
+            isDark: true,
+            size: 11
+          )
+          Text("\(minutes) 分")
+            .font(.system(size: 12, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .rollingNumericTransition(value: Double(minutes))
+        }
       } else if isLoading {
-        Text("…")
-          .font(.system(size: 12, weight: .bold))
-          .foregroundStyle(.white.opacity(0.75))
-          .lineLimit(1)
-          .frame(minWidth: 26)
-          .padding(.bottom, 4.5)
-          .overlay(alignment: .bottom) {
-            FreshnessProgressBar(
-              updatedAt: stop.updatedAt,
-              stage: stage,
-              isLoading: true,
-              hasError: stop.hasError,
-              isDark: true,
-              height: 2.5
-            )
-          }
+        HStack(spacing: 3.5) {
+          FreshnessCircularRing(
+            updatedAt: stop.updatedAt,
+            stage: stage,
+            isLoading: true,
+            hasError: stop.hasError,
+            isDark: true,
+            size: 11
+          )
+          Text("…")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.white.opacity(0.75))
+            .lineLimit(1)
+        }
       } else if stop.hasError {
-        Text("--")
-          .font(.system(size: 12, weight: .bold))
-          .foregroundStyle(.white.opacity(0.85))
-          .lineLimit(1)
-          .frame(minWidth: 26)
-          .padding(.bottom, 4.5)
-          .overlay(alignment: .bottom) {
-            FreshnessProgressBar(
-              updatedAt: stop.updatedAt,
-              stage: .stale,
-              isLoading: false,
-              hasError: true,
-              isDark: true,
-              height: 2.5
-            )
-          }
+        HStack(spacing: 3.5) {
+          FreshnessCircularRing(
+            updatedAt: stop.updatedAt,
+            stage: .stale,
+            isLoading: false,
+            hasError: true,
+            isDark: true,
+            size: 11
+          )
+          Text("--")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.white.opacity(0.85))
+            .lineLimit(1)
+        }
       } else {
         Text("--")
           .font(.system(size: 12, weight: .bold))
@@ -1136,44 +1134,68 @@ private struct ExpandedIslandContentView: View {
 
 // MARK: - Shared Components
 
-private struct FreshnessProgressBar: View {
+private struct FreshnessCircularRing: View {
   private static let refreshIntervalSeconds: TimeInterval = 30
+  private static let canonicalSize: CGFloat = 28
 
   let updatedAt: Date?
   let stage: EtaFreshnessStage
   let isLoading: Bool
   let hasError: Bool
   let isDark: Bool
-  let height: CGFloat
+  let size: CGFloat
 
   var body: some View {
-    if isLoading || updatedAt == nil {
-      let pendingColor = Plan0Colors.freshnessDot(.pending, isDark: isDark)
-      Capsule()
-        .fill(pendingColor.opacity(0.65))
-        .frame(height: height)
-    } else if hasError {
-      let staleColor = Plan0Colors.freshnessDot(.stale, isDark: isDark)
-      Capsule()
-        .fill(staleColor.opacity(0.85))
-        .frame(height: height)
-    } else if let updatedAt {
-      let barColor = Plan0Colors.freshnessDot(stage, isDark: isDark)
-      let interval = updatedAt...updatedAt.addingTimeInterval(Self.refreshIntervalSeconds)
-      ProgressView(
-        timerInterval: interval,
-        countsDown: true,
-        label: { EmptyView() },
-        currentValueLabel: { EmptyView() }
-      )
-      .progressViewStyle(.linear)
-      .labelsHidden()
-      .tint(barColor)
-      .scaleEffect(x: 1, y: max(0.5, height / 4.0), anchor: .center)
-      .frame(height: height)
-      .background(stage == .stale ? barColor.opacity(0.30) : Color.clear, in: Capsule())
-      .clipShape(Capsule())
+    let pendingColor = Plan0Colors.freshnessDot(.pending, isDark: isDark)
+    let staleColor = Plan0Colors.freshnessDot(.stale, isDark: isDark)
+    let scale = size / Self.canonicalSize
+    let strokeWidth = max(1.5, size * 0.16)
+
+    Group {
+      if isLoading || updatedAt == nil {
+        let now = Date()
+        ProgressView(
+          timerInterval: now...now.addingTimeInterval(3),
+          countsDown: false,
+          label: { EmptyView() },
+          currentValueLabel: { EmptyView() }
+        )
+        .progressViewStyle(.circular)
+        .labelsHidden()
+        .tint(pendingColor)
+        .frame(width: Self.canonicalSize, height: Self.canonicalSize)
+        .scaleEffect(scale)
+        .frame(width: size, height: size)
+      } else if hasError {
+        Circle()
+          .stroke(staleColor.opacity(0.9), lineWidth: strokeWidth)
+          .frame(width: size - strokeWidth, height: size - strokeWidth)
+          .frame(width: size, height: size)
+      } else if let updatedAt {
+        let endDate = updatedAt.addingTimeInterval(Self.refreshIntervalSeconds)
+        if Date() >= endDate {
+          Circle()
+            .stroke(staleColor.opacity(0.65), lineWidth: strokeWidth)
+            .frame(width: size - strokeWidth, height: size - strokeWidth)
+            .frame(width: size, height: size)
+        } else {
+          let ringColor = Plan0Colors.freshnessDot(stage, isDark: isDark)
+          ProgressView(
+            timerInterval: updatedAt...endDate,
+            countsDown: true,
+            label: { EmptyView() },
+            currentValueLabel: { EmptyView() }
+          )
+          .progressViewStyle(.circular)
+          .labelsHidden()
+          .tint(ringColor)
+          .frame(width: Self.canonicalSize, height: Self.canonicalSize)
+          .scaleEffect(scale)
+          .frame(width: size, height: size)
+        }
+      }
     }
+    .dynamicTypeSize(.medium)
   }
 }
 
@@ -1240,14 +1262,18 @@ private struct FreshnessEtaPill: View {
   let isIsland: Bool
   let fontSize: CGFloat
   let fallbackFontSize: CGFloat
-  let barHeight: CGFloat
+  let ringSize: CGFloat
   let horizontalPadding: CGFloat
   let verticalPadding: CGFloat
   var expandToFill: Bool = false
+  var showNextEtaNumber: Bool = false
 
   var body: some View {
     let referenceDate = max(Date(), stop.updatedAt ?? fallbackUpdatedAt)
     let minutes = stop.primaryEtaMinutes(relativeTo: referenceDate)
+    let nextEtaMinutes = showNextEtaNumber
+      ? stop.secondaryEtaMinutes(relativeTo: referenceDate).first
+      : nil
     let isInitialLoading = stop.updatedAt == nil && !stop.hasError && stop.etaTimestampsMs.isEmpty
     let isLoading = stop.loading || isInitialLoading
     let stage = EtaFreshnessStage.evaluate(
@@ -1260,14 +1286,37 @@ private struct FreshnessEtaPill: View {
     let textColor: Color = isIsland ? .white : .primary
     let mutedColor: Color = isIsland ? .white.opacity(0.65) : .secondary
 
-    Group {
+    HStack(alignment: .center, spacing: ringSize <= 12 ? 4 : 5) {
+      if showFreshnessIndicator {
+        FreshnessCircularRing(
+          updatedAt: stop.updatedAt,
+          stage: stage,
+          isLoading: isLoading,
+          hasError: stop.hasError,
+          isDark: isDark || isIsland,
+          size: ringSize
+        )
+      }
+
       if let minutes {
-        Text("\(minutes) 分鐘")
-          .font(.system(size: fontSize, weight: .bold))
-          .monospacedDigit()
-          .foregroundStyle(textColor)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+          Text("\(minutes) 分鐘")
+            .font(.system(size: fontSize, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(textColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .rollingNumericTransition(value: Double(minutes))
+          if let nextEtaMinutes {
+            Text("\(nextEtaMinutes)")
+              .font(.system(size: max(10, fontSize * 0.76), weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(mutedColor)
+              .lineLimit(1)
+              .minimumScaleFactor(0.75)
+              .rollingNumericTransition(value: Double(nextEtaMinutes))
+          }
+        }
       } else if isLoading {
         Text("載入中…")
           .font(.system(size: fallbackFontSize, weight: .bold))
@@ -1290,22 +1339,35 @@ private struct FreshnessEtaPill: View {
     }
     .frame(maxWidth: expandToFill ? .infinity : nil)
     .padding(.horizontal, horizontalPadding)
-    .padding(.top, verticalPadding)
-    .padding(.bottom, showFreshnessIndicator ? verticalPadding + barHeight + 2.5 : verticalPadding)
-    .overlay(alignment: .bottom) {
-      if showFreshnessIndicator {
-        FreshnessProgressBar(
-          updatedAt: stop.updatedAt,
-          stage: stage,
-          isLoading: isLoading,
-          hasError: stop.hasError,
-          isDark: isDark || isIsland,
-          height: barHeight
-        )
-        .padding(.horizontal, max(horizontalPadding, 8))
-        .padding(.bottom, 2.5)
-      }
-    }
+    .padding(.vertical, verticalPadding)
     .background(Plan0Colors.pillFill(isDark: isDark, isIsland: isIsland), in: Capsule())
+  }
+}
+
+private extension View {
+  @ViewBuilder
+  func rollingNumericTransition(value: Double) -> some View {
+    if #available(iOS 17.0, *) {
+      self
+        .contentTransition(.numericText(value: value))
+        .animation(.snappy, value: value)
+    } else {
+      self
+        .contentTransition(.numericText(countsDown: true))
+        .animation(.default, value: value)
+    }
+  }
+
+  @ViewBuilder
+  func rollingNumericTextTransition(text: String) -> some View {
+    if #available(iOS 17.0, *) {
+      self
+        .contentTransition(.numericText(countsDown: true))
+        .animation(.snappy, value: text)
+    } else {
+      self
+        .contentTransition(.numericText(countsDown: true))
+        .animation(.default, value: text)
+    }
   }
 }

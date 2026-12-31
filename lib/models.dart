@@ -799,3 +799,67 @@ List<PinnedStopGroup> groupPinnedStops(
 
   return groups;
 }
+
+/// Immutable collection of bookmarked [RouteStop] and [PinnedRoute] entries.
+class BookmarkCollection {
+  BookmarkCollection({
+    required this.id,
+    required this.name,
+    List<RouteStop> stops = const [],
+    List<PinnedRoute> routes = const [],
+    this.groupBy = HomeGroupBy.none,
+  }) : stops = List.unmodifiable(stops),
+       routes = List.unmodifiable(routes);
+
+  static const String homeId = 'home';
+  static const String searchHistoryId = 'search_history';
+  static const String homeName = '我的';
+  static const String searchHistoryName = '搜尋紀錄';
+
+  final String id;
+  final String name;
+  final List<RouteStop> stops;
+  final List<PinnedRoute> routes;
+  final HomeGroupBy groupBy;
+
+  bool get isEmpty => stops.isEmpty && routes.isEmpty;
+
+  factory BookmarkCollection.fromJson(JsonObject object) {
+    final id = jsonString(object, 'id');
+    final name = jsonString(object, 'name');
+
+    final seenStopKeys = <String>{};
+    final stops = <RouteStop>[
+      if (object['stops'] case final Object rawStops)
+        for (final value in jsonList(rawStops))
+          if (RouteStop.fromJson(jsonObject(value)) case final stop
+              when seenStopKeys.add(stop.key))
+            stop,
+    ];
+
+    final seenRouteKeys = <String>{};
+    final routes = <PinnedRoute>[
+      if (object['routes'] case final Object rawRoutes)
+        for (final value in jsonList(rawRoutes))
+          if (PinnedRoute.fromJson(jsonObject(value)) case final route
+              when seenRouteKeys.add(route.key))
+            route,
+    ];
+
+    return BookmarkCollection(
+      id: id,
+      name: name,
+      stops: stops,
+      routes: routes,
+      groupBy: HomeGroupBy.fromStorage(object['group_by']),
+    );
+  }
+
+  JsonObject toJson() => {
+    'id': id,
+    'name': name,
+    'stops': stops.map((stop) => stop.toJson()).toList(),
+    'routes': routes.map((route) => route.toJson()).toList(),
+    'group_by': groupBy.storageValue,
+  };
+}
